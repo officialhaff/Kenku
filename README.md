@@ -123,6 +123,8 @@ the plugin chain is reloaded from the saved paths.
 | `src-tauri/src/audio/shared.rs` | shared-memory ring buffers exchanged with the host |
 | `src-tauri/src/audio/vst_state.rs` | plugin parameter snapshots on disk (settings survive a move) |
 | `src-tauri/src/bin/vst_host.rs` | the VST2 host process (fixed-block processing, plugin editors) |
+| `src-tauri/src/tray.rs` | tray icon and menu; hides/restores the window, forwards Start/Stop |
+| `src-tauri/src/window_hook.rs` | Win32 window-procedure hook that turns a minimize into a fade-out |
 | `src/` | vanilla HTML/CSS/JS UI |
 
 ## The window
@@ -143,6 +145,24 @@ the plugin chain is reloaded from the saved paths.
   (the same files bring the rack back after a host crash or an app restart).
 * The right column carries live latency, xrun, rate and sink statistics, the
   cable level and the CPU/RAM of both processes.
+* **Tray** - closing or minimizing the window only hides it: the app, and with it
+  the audio pipeline, keeps running. The tray icon brings it back a click away:
+  its menu holds `Открыть kenku` (a double click on the icon does the same),
+  `Start` / `Stop` for the transport (they use the devices picked in the window,
+  and only the applicable one is clickable) and `Закрыть приложение`, the one
+  entry that really quits - it shuts the VST host down cleanly on the way out.
+  Quitting closes the window first and lets the app exit when the last window is
+  gone: an immediate `app.exit()` kills the loop before WebView2 has destroyed
+  its own windows, which makes Chromium log
+  `Failed to unregister class Chrome_WidgetWin_0` (Win32 error 1412,
+  `ERROR_CLASS_HAS_WINDOWS`).
+  Both ways out are animated, and by the same fade: `tray.rs` asks the page to
+  fade itself out (`window-hide`) and hides the window 190 ms later, while
+  `window_hook.rs` swallows `WM_SYSCOMMAND`/`SC_MINIMIZE` so minimizing does not
+  let Windows yank the window off the screen first (Tao only reports a minimize
+  once it has already happened, which is why a native minimize cannot be
+  animated). `window-show` fades the content back in when the tray restores it;
+  the window background lives on `<html>`, so the fade never flashes white.
 
 ## Running it (and picking an optimization level)
 

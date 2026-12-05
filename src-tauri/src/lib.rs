@@ -1,10 +1,13 @@
 pub mod audio;
+pub mod tray;
+pub mod window_hook;
 
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use parking_lot::Mutex;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-use tauri::Manager;
+use tauri::{Manager, WindowEvent};
 
 use audio::AudioEngine;
 
@@ -94,6 +97,12 @@ fn system_stats(
     }
 }
 
+/// The window may only be hidden when there is a tray icon to bring it back:
+/// `TrayMenu` is managed exactly when the icon was created successfully.
+fn tray_ready(window: &tauri::Window) -> bool {
+    window.app_handle().try_state::<tray::TrayMenu>().is_some()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut sys = System::new();
@@ -108,6 +117,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(AudioEngine::new())
+        .manage(tray::QuitRequested::default())
         .manage(StatsState {
             sys: Mutex::new(StatsInner {
                 sys,
@@ -117,6 +127,48 @@ pub fn run() {
                 host_cpu_percent: 0.0,
                 host_memory_mb: 0.0,
             }),
+        })
+        .setup(|app| {
+            match tray::setup(app) {
+                // Windows minimizes before Tao tells us about it, so the command
+                // has to be intercepted for the window to fade out instead.
+                Ok(()) => {
+                    if let Err(err) = window_hook::install(app.handle()) {
+                        eprintln!("minimize hook unavailable: {err}");
+                    }
+                }
+                // Without a tray icon a hidden window could never be brought
+                // back, so `tray_ready` keeps the window closing normally.
+                Err(err) => eprintln!("tray icon unavailable: {err}"),
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            // Closing the window only hides it: the app keeps running in the
+            // tray, and the audio pipeline with it. The page fades itself out
+            // first, so the window does not just disappear.
+            WindowEvent::CloseRequested { api, .. } => {
+                let quitting = window
+                    .app_handle()
+                    .try_state::<tray::QuitRequested>()
+                    .map(|state| state.0.load(Ordering::SeqCst))
+                    .unwrap_or(true);
+                if !quitting && tray_ready(window) {
+                    api.prevent_close();
+                    tray::hide_to_tray(window);
+                }
+            }
+            // Windows reports a 0x0 client area while the window is minimized.
+            // That is the moment to drop it from the taskbar; the tray icon
+            // stays. Windows has already played its own minimize animation, so
+            // the window goes at once - but the page keeps its faded-out state
+            // and the tray fades it back in.
+            WindowEvent::Resized(size) => {
+                if size.width == 0 && size.height == 0 && window.is_visible().unwrap_or(true) {
+                    tray::hide_now(window);
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             audio::list_devices,
@@ -134,6 +186,7 @@ pub fn run() {
             audio::audio_stats,
             audio::pick_folder,
             audio::scan_vst_folder,
+            tray::set_tray_running,
             system_stats,
         ])
         .build(tauri::generate_context!())

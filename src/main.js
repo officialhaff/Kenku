@@ -59,6 +59,13 @@ function setStatus(kind, text) {
 }
 
 function setRunning(value) {
+  // The tray menu mirrors the transport buttons (Start/Stop); only tell it when
+  // the state really changes - `refreshStats` calls this once a second.
+  if (value !== running) {
+    invoke("set_tray_running", { running: value }).catch(() => {
+      // No tray icon means nothing to update; the window keeps working.
+    });
+  }
   running = value;
   startBtn.disabled = value;
   stopBtn.disabled = !value;
@@ -237,6 +244,52 @@ async function stop() {
     setStatus("", "stopped");
   } catch (err) {
     setStatus("error", `Stop failed: ${err}`);
+  }
+}
+
+// --- System tray ------------------------------------------------------------
+//
+// The tray icon and its menu live in Rust (`src-tauri/src/tray.rs`). Start/Stop
+// there are forwarded here, so the device picks, the transport buttons and the
+// status text stay in sync. Closing or minimizing the window only hides it -
+// quitting is a menu entry.
+
+async function loadTrayListeners() {
+  try {
+    const { listen } = window.__TAURI__.event;
+    await listen("tray-start", () => {
+      if (!running) start();
+    });
+    await listen("tray-stop", () => {
+      if (running) stop();
+    });
+  } catch (err) {
+    // No tray icon: the window itself still works.
+  }
+}
+
+// --- Window show/hide animation ---------------------------------------------
+//
+// `tray.rs` hides the window only after telling the page to fade itself out,
+// and tells it once the window is back. The class lives on `<html>` (styles.css
+// animates `body` from it), and the window background sits on `<html>` too, so
+// the content fades into the same dark canvas instead of a white flash.
+
+const WINDOW_HIDDEN_CLASS = "is-window-hidden";
+
+async function loadWindowAnimationListeners() {
+  try {
+    const { listen } = window.__TAURI__.event;
+    await listen("window-hide", () => {
+      document.documentElement.classList.add(WINDOW_HIDDEN_CLASS);
+    });
+    // The faded-out state is already painted, so dropping the class starts the
+    // fade back in right away - no extra frame needed.
+    await listen("window-show", () => {
+      document.documentElement.classList.remove(WINDOW_HIDDEN_CLASS);
+    });
+  } catch (err) {
+    // Without the events the window simply hides and shows without the fade.
   }
 }
 
@@ -884,6 +937,8 @@ document.addEventListener("keydown", (event) => {
 async function init() {
   populateSlotSelect();
   loadScanListener();
+  loadTrayListeners();
+  loadWindowAnimationListeners();
   // Restore "hear myself" before the devices are rendered: `refreshDevices`
   // pushes the value to the engine.
   const prefs = loadPrefs();
