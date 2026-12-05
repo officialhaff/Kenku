@@ -18,9 +18,10 @@ const denoiseEnabled = document.querySelector("#denoise-enabled");
 const pitchField = document.querySelector("#pitch-field");
 const denoiseField = document.querySelector("#denoise-field");
 const vstPath = document.querySelector("#vst-path");
-const vstSlot = document.querySelector("#vst-slot");
 const vstLoadBtn = document.querySelector("#vst-load-btn");
 const vstSlots = document.querySelector("#vst-slots");
+const vstAddSlotBtn = document.querySelector("#vst-add-slot");
+const vstSlotCount = document.querySelector("#vst-slot-count");
 const vstDot = document.querySelector("#vst-dot");
 const vstText = document.querySelector("#vst-text");
 const vstBrowseBtn = document.querySelector("#vst-browse-btn");
@@ -47,6 +48,10 @@ const cableMeter = document.querySelector("#cable-meter");
 const monitorSwitch = document.querySelector("#monitor-switch");
 const monitorEnabled = document.querySelector("#monitor-enabled");
 const monitorValue = document.querySelector("#monitor-value");
+const presetName = document.querySelector("#preset-name");
+const presetSaveBtn = document.querySelector("#preset-save-btn");
+const presetList = document.querySelector("#preset-list");
+const presetCount = document.querySelector("#preset-count");
 
 let running = false;
 let scannedPlugins = [];
@@ -365,20 +370,71 @@ denoiseEnabled.addEventListener("change", applyDenoise);
 pitchSlider.addEventListener("input", applyPitch);
 denoiseSlider.addEventListener("input", applyDenoise);
 vstLoadBtn.addEventListener("click", loadVst);
+vstAddSlotBtn.addEventListener("click", addSlot);
 
-function populateSlotSelect() {
-  vstSlot.innerHTML = "";
-  for (let i = 0; i < 10; i++) {
-    const option = document.createElement("option");
-    option.value = String(i);
-    option.textContent = "Slot " + i;
-    vstSlot.appendChild(option);
+// --- The rack: a dynamic list of slots --------------------------------------
+//
+// The host always has `MAX_SLOTS` slots, but nobody fills ten of them: the rack
+// only draws the slots that are in use plus the empty ones the user asked for
+// with `+ Add slot`, so a two-plugin chain is two rows instead of ten. Slot
+// indices are the chain order, so a hidden slot is simply an empty one.
+
+const MAX_SLOTS = 10;
+/// How many rows the rack shows right now (1..MAX_SLOTS).
+let visibleSlots = 1;
+/// Last status from the host; the row renderer and the preset loader both read
+/// it, and `+ Add slot` has to know which slots are free.
+let vstStatus = { slots: [], alive: false, ready: false, error: null };
+
+/// First slot without a plugin, or -1 when every slot is taken.
+function firstFreeSlot() {
+  for (let index = 0; index < MAX_SLOTS; index++) {
+    if (!vstStatus.slots[index]?.name) return index;
   }
+  return -1;
 }
 
-function renderVstSlots(slots, alive, ready, error) {
+/// Grows the rack so every plugin the host reports has a row (a preset can fill
+/// slots above the rows that are currently drawn).
+function fitSlotsToRack(slots) {
+  let needed = 0;
+  slots.forEach((slot, index) => {
+    if (slot.name) needed = Math.max(needed, index + 1);
+  });
+  if (needed > visibleSlots) visibleSlots = Math.min(needed, MAX_SLOTS);
+}
+
+/// `+ Add slot`: appends an empty row (up to `MAX_SLOTS`) and nothing else.
+///
+/// It used to open the picker right away, which decided *for* the user where the
+/// plugin goes; now the new row simply exists and its `+ Add plugin` button opens
+/// the picker whenever - and for whichever slot - the user wants it.
+function addSlot() {
+  if (slotDrag?.active || visibleSlots >= MAX_SLOTS) return;
+  visibleSlots += 1;
+  renderVstSlots();
+}
+
+/// Collapses the last row of the rack (it has to be the empty one).
+function removeEmptySlot(index) {
+  if (index !== visibleSlots - 1 || visibleSlots <= 1) return;
+  visibleSlots -= 1;
+  renderVstSlots();
+}
+
+function renderVstSlots() {
   // A drag in progress owns the DOM: rebuilding the rows now would cancel it.
   if (slotDrag?.active) return;
+
+  const { slots, alive, ready, error } = vstStatus;
+  fitSlotsToRack(slots);
+
+  const full = visibleSlots >= MAX_SLOTS;
+  vstAddSlotBtn.disabled = full;
+  vstAddSlotBtn.title = full
+    ? "All 10 slots are in use"
+    : "Add an empty slot (up to 10)";
+  vstSlotCount.textContent = `${visibleSlots} / ${MAX_SLOTS} slots`;
 
   // Polling every second must not rebuild the DOM (that also destroys button
   // focus/hover); only re-render when something actually changed.
@@ -386,20 +442,25 @@ function renderVstSlots(slots, alive, ready, error) {
     alive,
     ready,
     error,
-    slots.map((slot) => [slot.name, slot.loading, slot.editor_open]),
+    visibleSlots,
+    slots.slice(0, visibleSlots).map((slot) => [slot.name, slot.loading, slot.editor_open]),
   ]);
   if (signature === lastVstSignature) return;
   lastVstSignature = signature;
 
   vstSlots.innerHTML = "";
-  slots.forEach((slot, index) => {
+  for (let index = 0; index < visibleSlots; index++) {
+    // The host reports all ten slots; the rack only shows the first N.
+    const slot = slots[index] ?? { name: null, loading: false, editor_open: false };
     const row = document.createElement("div");
     row.className = "vst-slot " + (slot.name ? "occupied" : "is-empty");
     row.dataset.slot = String(index);
 
     const idx = document.createElement("span");
     idx.className = "vst-slot-index";
-    idx.textContent = "#" + index;
+    // The protocol counts slots from 0; people (and the host's own messages)
+    // count them from 1, so the rack shows #1 for the first slot.
+    idx.textContent = "#" + (index + 1);
 
     if (slot.name) {
       // Drag the whole row; the dots on the left advertise it.
@@ -443,19 +504,31 @@ function renderVstSlots(slots, alive, ready, error) {
       row.addEventListener("pointermove", onSlotPointerMove);
       row.addEventListener("pointerup", onSlotPointerUp);
       row.addEventListener("pointercancel", onSlotPointerCancel);
-      row.addEventListener("keydown", (event) => onSlotKeydown(event, index, slots.length));
+      row.addEventListener("keydown", (event) => onSlotKeydown(event, index));
     } else {
       const addBtn = document.createElement("button");
       addBtn.className = "btn vst-add-btn";
       addBtn.textContent = "+ Add plugin";
+      addBtn.title = `Load a plugin into slot ${index + 1}`;
       addBtn.addEventListener("click", () => openPicker(index));
 
       row.appendChild(idx);
       row.appendChild(addBtn);
+
+      // An empty row that was added with `+ Add slot` can be collapsed again -
+      // only the last one, otherwise the rows below it would change number.
+      if (index === visibleSlots - 1 && visibleSlots > 1) {
+        const collapseBtn = document.createElement("button");
+        collapseBtn.className = "btn btn-ghost";
+        collapseBtn.textContent = "×";
+        collapseBtn.title = "Hide this empty slot";
+        collapseBtn.addEventListener("click", () => removeEmptySlot(index));
+        row.appendChild(collapseBtn);
+      }
     }
 
     vstSlots.appendChild(row);
-  });
+  }
 
   vstDot.className =
     "status-dot" + (error ? " error" : alive ? " running" : "");
@@ -594,12 +667,13 @@ function finishSlotDrag(drag) {
     .forEach((node) => node.classList.remove("is-drop-target"));
 }
 
-function onSlotKeydown(event, index, total) {
+function onSlotKeydown(event, index) {
   if (!event.altKey) return;
   const delta = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
   if (delta === 0) return;
   const target = index + delta;
-  if (target < 0 || target >= total) return;
+  // Moving down past the last row grows the rack: the chain just gets longer.
+  if (target < 0 || target >= MAX_SLOTS) return;
   event.preventDefault();
   moveVst(index, target);
 }
@@ -607,7 +681,7 @@ function onSlotKeydown(event, index, total) {
 async function moveVst(from, to) {
   try {
     await invoke("move_vst", { from, to });
-    setStatus("", `Moved plugin from slot ${from} to slot ${to}`);
+    setStatus("", `Moved plugin from slot ${from + 1} to slot ${to + 1}`);
   } catch (err) {
     setStatus("error", `Move failed: ${err}`);
   }
@@ -620,8 +694,8 @@ async function refreshVstStatus() {
   if (vstStatusInFlight) return;
   vstStatusInFlight = true;
   try {
-    const status = await invoke("vst_status");
-    renderVstSlots(status.slots, status.alive, status.ready, status.error);
+    vstStatus = await invoke("vst_status");
+    renderVstSlots();
   } catch (err) {
     // The VST host may not be running yet; ignore transient errors.
   } finally {
@@ -630,10 +704,15 @@ async function refreshVstStatus() {
 }
 
 async function loadVst() {
-  const slot = Number(vstSlot.value);
   const path = vstPath.value.trim();
   if (!path) {
     setStatus("error", "Enter a plugin path");
+    return;
+  }
+  // There is no slot picker any more: a typed path goes into the first free slot.
+  const slot = firstFreeSlot();
+  if (slot < 0) {
+    setStatus("error", `All ${MAX_SLOTS} slots are in use — remove a plugin first`);
     return;
   }
   try {
@@ -704,6 +783,17 @@ const MIN_SCAN_DISPLAY_MS = 450;
 
 async function browseVst() {
   if (scanning) return;
+
+  // Opened from a row's picker, that row stays the target. Opened from the bar
+  // next to the path field, the first slot that is still free is the target.
+  if (vstModal.classList.contains("hidden")) {
+    const target = firstFreeSlot();
+    if (target < 0) {
+      setStatus("error", `All ${MAX_SLOTS} slots are in use — remove a plugin first`);
+      return;
+    }
+    currentSlot = target;
+  }
 
   let folder;
   try {
@@ -858,6 +948,216 @@ async function selectVstPlugin(plugin) {
   }
 }
 
+// --- Presets ----------------------------------------------------------------
+//
+// A preset is a named snapshot of the voice settings *and* the plugin rack:
+// every occupied slot with its .dll path and parameter values. The Rust side
+// writes one JSON file per preset to `%LOCALAPPDATA%\kenku\presets` (see
+// `src-tauri/src/audio/preset.rs`), so presets survive a restart and deleting
+// one removes its file from the PC as well. The row's × asks for a second click
+// on the same row instead of opening a dialog - the window has none.
+
+let presets = [];
+let activePreset = "";
+let presetBusy = false;
+let pendingPresetDelete = null;
+
+function presetMeta(preset) {
+  const plugins = preset.slot_count;
+  const parts = [
+    plugins === 0 ? "voice only" : `${plugins} plugin${plugins === 1 ? "" : "s"}`,
+  ];
+  if (preset.modified) {
+    parts.push(
+      new Date(preset.modified).toLocaleDateString(undefined, {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+      }),
+    );
+  }
+  return parts.join(" · ");
+}
+
+function renderPresets() {
+  resetPendingPresetDelete();
+  presetList.innerHTML = "";
+  presetCount.textContent =
+    presets.length === 0
+      ? "no presets"
+      : `${presets.length} preset${presets.length === 1 ? "" : "s"}`;
+
+  if (presets.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "preset-empty";
+    empty.textContent = "No presets yet — name the chain above and press Save.";
+    presetList.appendChild(empty);
+    return;
+  }
+
+  for (const preset of presets) {
+    const row = document.createElement("div");
+    row.className = "preset-row" + (preset.name === activePreset ? " is-active" : "");
+    row.dataset.name = preset.name;
+
+    // The whole left side loads the preset, so the row works with the keyboard.
+    const load = document.createElement("button");
+    load.type = "button";
+    load.className = "preset-load";
+    load.title = `Load "${preset.name}"`;
+    load.addEventListener("click", () => loadPreset(preset.name));
+
+    const name = document.createElement("span");
+    name.className = "preset-name";
+    name.textContent = preset.name;
+
+    const meta = document.createElement("span");
+    meta.className = "preset-meta";
+    meta.textContent = presetMeta(preset);
+    if (preset.plugins.length > 0) meta.title = preset.plugins.join("\n");
+
+    load.appendChild(name);
+    load.appendChild(meta);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "btn btn-ghost preset-delete";
+    remove.textContent = "×";
+    remove.title = "Delete this preset (removes its file too)";
+    remove.addEventListener("click", () => requestDeletePreset(preset.name, remove));
+
+    row.appendChild(load);
+    row.appendChild(remove);
+    presetList.appendChild(row);
+  }
+}
+
+function requestDeletePreset(name, button) {
+  // The first click arms the button, the second one really deletes.
+  if (pendingPresetDelete?.name !== name) {
+    resetPendingPresetDelete();
+    button.textContent = "Delete?";
+    button.classList.add("is-confirming");
+    button.title = "Click again to delete this preset from this PC";
+    const timer = setTimeout(resetPendingPresetDelete, 4000);
+    pendingPresetDelete = { name, button, timer };
+    return;
+  }
+  resetPendingPresetDelete();
+  deletePreset(name);
+}
+
+function resetPendingPresetDelete() {
+  if (!pendingPresetDelete) return;
+  clearTimeout(pendingPresetDelete.timer);
+  pendingPresetDelete.button.textContent = "×";
+  pendingPresetDelete.button.classList.remove("is-confirming");
+  pendingPresetDelete.button.title = "Delete this preset (removes its file too)";
+  pendingPresetDelete = null;
+}
+
+async function refreshPresets() {
+  try {
+    presets = await invoke("list_presets");
+  } catch (err) {
+    presets = [];
+    setStatus("error", `Could not read the presets: ${err}`);
+  }
+  if (activePreset && !presets.some((preset) => preset.name === activePreset)) {
+    activePreset = "";
+  }
+  renderPresets();
+}
+
+async function savePreset() {
+  if (presetBusy) return;
+  const name = presetName.value.trim();
+  if (!name) {
+    setStatus("error", "Give the preset a name first");
+    presetName.focus();
+    return;
+  }
+
+  presetBusy = true;
+  presetSaveBtn.disabled = true;
+  presetSaveBtn.textContent = "Saving…";
+  try {
+    // The switches and sliders are the source of truth for the voice section:
+    // the engine knows the values, but not whether an effect is enabled.
+    const saved = await invoke("save_preset", {
+      name,
+      pitchEnabled: pitchEnabled.checked,
+      pitchSemitones: Number(pitchSlider.value),
+      denoiseEnabled: denoiseEnabled.checked,
+      denoiseIntensity: Number(denoiseSlider.value) / 100,
+    });
+    activePreset = saved.name;
+    presetName.value = saved.name;
+    await refreshPresets();
+    setStatus("", `Preset "${saved.name}" saved`);
+  } catch (err) {
+    setStatus("error", `Save preset failed: ${err}`);
+  } finally {
+    presetBusy = false;
+    presetSaveBtn.disabled = false;
+    presetSaveBtn.textContent = "Save";
+  }
+}
+
+async function loadPreset(name) {
+  if (presetBusy) return;
+  presetBusy = true;
+  setStatus("", `loading "${name}"…`);
+  try {
+    const result = await invoke("load_preset", { name });
+    const preset = result.preset;
+
+    // Rust already applied the voice settings; mirror them in the controls so
+    // the switches match what is being heard.
+    pitchEnabled.checked = Boolean(preset.pitch_enabled);
+    pitchSlider.value = String(Math.round(preset.pitch_semitones));
+    applyPitch();
+    denoiseEnabled.checked = Boolean(preset.denoise_enabled);
+    denoiseSlider.value = String(Math.round(preset.denoise_intensity * 100));
+    applyDenoise();
+
+    activePreset = preset.name;
+    presetName.value = preset.name;
+    renderPresets();
+    await refreshVstStatus();
+
+    const warnings = result.warnings ?? [];
+    if (warnings.length === 0) {
+      setStatus("", `Preset "${preset.name}" loaded`);
+    } else {
+      // The full list goes to the console, the bar gets the short version.
+      console.warn(`Preset "${preset.name}" loaded with problems:`, warnings);
+      setStatus(
+        "error",
+        warnings.length === 1
+          ? warnings[0]
+          : `${warnings.length} plugins of "${preset.name}" were not restored`,
+      );
+    }
+  } catch (err) {
+    setStatus("error", `Load preset failed: ${err}`);
+  } finally {
+    presetBusy = false;
+  }
+}
+
+async function deletePreset(name) {
+  try {
+    await invoke("delete_preset", { name });
+    if (activePreset === name) activePreset = "";
+    await refreshPresets();
+    setStatus("", `Preset "${name}" deleted`);
+  } catch (err) {
+    setStatus("error", `Delete preset failed: ${err}`);
+  }
+}
+
+
 async function refreshStats() {
   try {
     const stats = await invoke("system_stats");
@@ -922,6 +1222,13 @@ async function refreshStats() {
 }
 
 vstBrowseBtn.addEventListener("click", browseVst);
+presetSaveBtn.addEventListener("click", savePreset);
+presetName.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    savePreset();
+  }
+});
 vstModalBrowse.addEventListener("click", browseVst);
 vstModalClose.addEventListener("click", () => vstModal.classList.add("hidden"));
 vstSearch.addEventListener("input", () => {
@@ -935,7 +1242,6 @@ document.addEventListener("keydown", (event) => {
 });
 
 async function init() {
-  populateSlotSelect();
   loadScanListener();
   loadTrayListeners();
   loadWindowAnimationListeners();
@@ -945,6 +1251,7 @@ async function init() {
   monitorEnabled.checked = prefs.monitorOn !== false;
   await refreshDevices();
   await refreshVstStatus();
+  await refreshPresets();
   refreshStats();
   applyPitch();
   applyDenoise();

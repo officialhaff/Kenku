@@ -37,6 +37,12 @@ const MAX_PIPELINE_CHANNELS: usize = 2;
 /// VST2 requires plugins to be prepared for at least 64 frames per block.
 const MIN_BLOCK: u32 = 64;
 const MAX_BLOCK: u32 = 2048;
+/// Configuration the host is started with when the rack is restored (a preset)
+/// before the pipeline runs. `start()` replaces it with the real sample rate and
+/// block size and reloads the chain from the per-slot snapshots.
+const IDLE_VST_RATE: u32 = TARGET_SAMPLE_RATE;
+const IDLE_VST_CHANNELS: u32 = MAX_PIPELINE_CHANNELS as u32;
+const IDLE_VST_BLOCK: u32 = 512;
 /// How much unprocessed audio may pile up in front of the VST host before the
 /// producer starts dropping (frames x blocks). Two blocks keeps the round trip
 /// short; anything larger just adds latency.
@@ -526,6 +532,50 @@ impl AudioEngine {
     /// Moves a plugin to another slot (drag and drop in the plugin rack).
     pub fn move_vst(&self, from: usize, to: usize) -> Result<(), String> {
         self.vst.move_slot(from, to)
+    }
+
+    /// Slots that currently hold a plugin: `(slot, plugin name, path)`.
+    ///
+    /// This is what a preset is built from, together with the values below.
+    pub fn vst_slots(&self) -> Vec<(usize, String, String)> {
+        self.vst.loaded_slots()
+    }
+
+    /// Current parameter values of a slot's plugin (normalized VST2 values).
+    pub fn dump_vst_params(&self, slot: usize) -> Result<Vec<f32>, String> {
+        self.vst.dump_state(slot)
+    }
+
+    /// Loads a plugin and applies `values` instead of the slot's saved snapshot
+    /// (that is how a preset brings its plugins back without touching the state
+    /// the rack keeps for the slot itself).
+    ///
+    /// The host is started on demand: a preset is usually applied right after the
+    /// app opens, when the pipeline - and therefore the host - is not running yet.
+    pub fn load_vst_with_values(
+        &self,
+        slot: usize,
+        path: &str,
+        values: Vec<f32>,
+    ) -> Result<(), String> {
+        self.ensure_vst_host()?;
+        self.vst.load_with_values(slot, path, values)
+    }
+
+    /// Makes sure the plugin host process exists, so the rack can be restored
+    /// before the audio pipeline is started.
+    ///
+    /// The host is opened with a neutral configuration here; `start()` reconfigures
+    /// it for the real sample rate and block size and reloads the chain from the
+    /// per-slot snapshots.
+    pub fn ensure_vst_host(&self) -> Result<(), String> {
+        if self.vst.alive() {
+            return Ok(());
+        }
+        self.vst
+            .ensure_started(IDLE_VST_RATE, IDLE_VST_CHANNELS, IDLE_VST_BLOCK)
+            .map(|_| ())
+            .ok_or_else(|| "the plugin host could not be started".to_string())
     }
 
     /// Persists the settings of every loaded plugin (called when the app exits).

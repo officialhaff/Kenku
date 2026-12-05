@@ -186,6 +186,10 @@ pub fn run() {
             audio::audio_stats,
             audio::pick_folder,
             audio::scan_vst_folder,
+            audio::list_presets,
+            audio::save_preset,
+            audio::load_preset,
+            audio::delete_preset,
             tray::set_tray_running,
             system_stats,
         ])

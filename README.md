@@ -82,6 +82,21 @@ glitches that the previous version had:
     the `Load` command so the snapshot follows the plugin. The same files restore
     the rack after a host crash, and everything is flushed on exit
     (`RunEvent::Exit` -> `HostManager::shutdown`).
+14. **Presets are files, and the app is not the only owner of them.** Saving a
+    preset captures the voice settings *and* the rack: the path of every plugin,
+    the knobs' current values and the slot it sits in. The values are read back
+    from the host on demand (`HostCommand::DumpState` -> `HostEvent::State`, one
+    reply per revision), not scraped from the per-slot snapshots, because those
+    are only written when a plugin is moved, removed or the app exits. One JSON
+    file per preset lands in `%LOCALAPPDATA%\kenku\presets\<name>-<hash>.json`:
+    the file name is sanitized plus a hash of the (lowercased) name, so anything
+    the user types stays inside the folder and two names can never collide,
+    while the real name lives inside the file. Saving an existing name updates
+    it, deleting a preset deletes its file. Loading a preset sends each plugin's
+    values along with its `Load` command, so the chain comes back exactly as it
+    was saved instead of starting from the plugin defaults; slots the preset does
+    not use are emptied, and a plugin that moved on disk is reported as a warning
+    while the rest of the chain still loads.
 
 ## Sending the processed voice to Discord / OBS
 
@@ -119,6 +134,7 @@ the plugin chain is reloaded from the saved paths.
 | `src-tauri/src/audio/effects.rs` | noise reduction (`nnnoiseless`) and pitch shifting, per channel, 1:1 |
 | `src-tauri/src/audio/host.rs` | out-of-process VST host manager (spawn, commands, status) |
 | `src-tauri/src/audio/pe.rs` | PE export reader used by the plugin scanner |
+| `src-tauri/src/audio/preset.rs` | named presets on disk (voice settings + the whole rack with its parameters) |
 | `src-tauri/src/audio/rt.rs` | Windows real-time scheduling helpers |
 | `src-tauri/src/audio/shared.rs` | shared-memory ring buffers exchanged with the host |
 | `src-tauri/src/audio/vst_state.rs` | plugin parameter snapshots on disk (settings survive a move) |
@@ -129,20 +145,41 @@ the plugin chain is reloaded from the saved paths.
 
 ## The window
 
+* The window opens **maximized** (`maximized: true` in `tauri.conf.json`): it
+  fills the work area of whatever monitor and resolution it is started on, and
+  the size in the config (1040x760, min 720x560) is what it falls back to when
+  the user restores it. Hiding it to the tray and bringing it back keeps it
+  maximized.
 * One sticky bar holds the transport (`Start` / `Stop`), the pipeline status and
   the device refresh, so the controls stay reachable while a card scrolls away.
 * **Audio routing** - microphone, monitor with the *Hear myself* switch, the
   virtual output for Discord/OBS, and the buffer size.
 * **Voice** - pitch shift and noise reduction, each with its own switch and a
   live value.
-* **VST plugins** - the rack. Drag a slot onto another one to move or swap the
-  plugin (the row follows the cursor), or focus the slot and press `Alt`+`↑`/`↓`;
-  the picker filters as you type and closes on `Esc`. The plugin keeps its
+* **VST plugins** - the rack is a **dynamic list**: only the slots that hold a
+  plugin (plus the empty rows the user added) are drawn, so a two-plugin chain is
+  two rows instead of ten empty ones. Rows are numbered `#1`..`#10` (the wire
+  protocol keeps the 0-based indices). `+ Add slot` only appends an **empty**
+  row - up to the host's limit of ten, with a `N / 10` counter next to it - and
+  the plugin is picked afterwards in whichever row is wanted, with that row's
+  `+ Add plugin` button; `×` on the last empty row hides it again. Drag a slot
+  onto another one to move or swap the plugin (the row follows the cursor), or
+  focus the slot and press `Alt`+`↑`/`↓` - moving down past the last row simply
+  grows the rack.
+  The picker filters as you type and closes on `Esc`; `Browse…` and a typed path
+  load into the first free slot. The plugin keeps its
   settings: its parameters are written to `%LOCALAPPDATA%\kenku\vst-state` before
   the instance is re-created and applied again afterwards. Snapshots are kept per
   plugin **and slot**, so the same .dll in two slots holds two independent sets of
   settings, and a move copies the snapshot from the source slot to the target one
   (the same files bring the rack back after a host crash or an app restart).
+* **Presets** - name the current chain and press `Save` (or `Enter`) to keep the
+  voice settings plus every plugin slot with its parameters. A click on a saved
+  preset loads it, `×` deletes it - the delete button asks for a second click
+  instead of opening a dialog - and the active preset stays highlighted. The
+  files are plain JSON in `%LOCALAPPDATA%\kenku\presets`, so a preset can be
+  copied to another machine or removed by hand; deleting it in the app removes
+  the file.
 * The right column carries live latency, xrun, rate and sink statistics, the
   cable level and the CPU/RAM of both processes.
 * **Tray** - closing or minimizing the window only hides it: the app, and with it

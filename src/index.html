@@ -143,21 +143,72 @@
             >
               Browse…
             </button>
-            <select id="vst-slot" class="vst-slot-select" title="Target slot"></select>
             <input
               id="vst-path"
               class="text-input"
               type="text"
               placeholder="C:\path\to\plugin.dll"
             />
-            <button id="vst-load-btn" class="btn btn-primary">Load</button>
+            <button
+              id="vst-load-btn"
+              class="btn btn-primary"
+              title="Load this .dll into the first free slot"
+            >
+              Load
+            </button>
           </div>
 
           <div id="vst-slots" class="vst-slots"></div>
 
+          <div class="vst-rack-footer">
+            <button
+              id="vst-add-slot"
+              class="btn vst-add-slot"
+              title="Add an empty slot (up to 10)"
+            >
+              + Add slot
+            </button>
+            <span id="vst-slot-count" class="vst-slot-count">1 / 10 slots</span>
+          </div>
+
           <p class="vst-empty-hint">
             Drag a plugin onto another slot to move or swap it — or focus a slot and
             press <b>Alt</b>&nbsp;+&nbsp;<b>↑</b>/<b>↓</b>.
+          </p>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">Presets</h2>
+            <span class="preset-count" id="preset-count">no presets</span>
+          </div>
+
+          <div class="preset-save">
+            <input
+              id="preset-name"
+              class="text-input"
+              type="text"
+              maxlength="64"
+              placeholder="Name this chain…"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button
+              id="preset-save-btn"
+              class="btn btn-primary"
+              title="Save the voice settings and every plugin slot under this name"
+            >
+              Save
+            </button>
+          </div>
+
+          <div id="preset-list" class="preset-list"></div>
+
+          <p class="field-hint">
+            A preset stores pitch / noise reduction and the whole plugin chain with
+            its parameters; loading one replaces the current chain. Click a preset to
+            load it, <b>×</b> to delete it. The files live in
+            <b>%LOCALAPPDATA%\kenku\presets</b>.
           </p>
         </section>
 

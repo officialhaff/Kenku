@@ -18,6 +18,7 @@ pub const SHM_ID: &str = "kenku_vst_shm_v2";
 pub const INPUT_EVENT: &str = "kenku_vst_input_event_v2";
 pub const MAGIC: u32 = 0x4B45_4E4B; // "KENK"
 pub const VERSION: u32 = 2;
+/// Maximum number of plugin slots the host keeps (indices 0..MAX_SLOTS).
 pub const MAX_SLOTS: usize = 10;
 
 /// Ring buffers are sized in *samples* (f32) and must be a power of two.
@@ -62,7 +63,16 @@ pub struct SharedHeader {
 /// would ignore commands it does not know and send events the app cannot parse.
 /// The host reports this number on startup and the app refuses to use a helper
 /// that speaks a different one.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
+
+/// Number of a slot the way people see it (1..=10).
+///
+/// The protocol, the registry and the state files count slots from 0; every
+/// message the user reads, and every log line they may quote, counts from 1.
+#[inline]
+pub fn slot_no(slot: usize) -> usize {
+    slot + 1
+}
 
 /// Identifies the saved settings of one plugin instance.
 ///
@@ -89,6 +99,10 @@ pub enum HostCommand {
         /// settings travel with the plugin.
         #[serde(default)]
         state_from: Option<SlotStateRef>,
+        /// Explicit values to apply after instantiation, used when a preset is
+        /// loaded: they win over the snapshot of the target slot.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        values: Option<Vec<f32>>,
     },
     Remove {
         slot: usize,
@@ -101,6 +115,9 @@ pub enum HostCommand {
     /// restored when the plugin is instantiated again (moving a plugin to another
     /// slot re-creates the instance).
     SaveState { slot: usize },
+    /// Asks for the *current* parameter values; the host answers with `State`.
+    /// Saving a preset needs the values the knobs have right now.
+    DumpState { slot: usize, revision: u64 },
     Quit,
 }
 
@@ -131,6 +148,15 @@ pub enum HostEvent {
         slot: usize,
         #[serde(default)]
         revision: u64,
+    },
+    /// Reply to `DumpState`: the values in parameter-index order. An empty list
+    /// means the slot holds no plugin (or the plugin exposes no parameters).
+    State {
+        slot: usize,
+        #[serde(default)]
+        revision: u64,
+        #[serde(default)]
+        values: Vec<f32>,
     },
     EditorOpened { slot: usize },
     EditorClosed { slot: usize },
@@ -536,6 +562,7 @@ mod protocol_tests {
                 path: "C:\\VST\\x.dll".to_string(),
                 revision: 7,
                 state_from: None,
+                values: None,
             },
             HostCommand::Load {
                 slot: 3,
@@ -545,6 +572,15 @@ mod protocol_tests {
                     path: "C:\\VST\\y.dll".to_string(),
                     slot: 1,
                 }),
+                values: None,
+            },
+            // A preset load carries the whole parameter set over the pipe.
+            HostCommand::Load {
+                slot: 4,
+                path: "C:\\VST\\z.dll".to_string(),
+                revision: 10,
+                state_from: None,
+                values: Some(vec![0.0, 0.25, 1.0]),
             },
             HostCommand::Remove {
                 slot: 1,
@@ -558,6 +594,10 @@ mod protocol_tests {
                 value: 0.5,
             },
             HostCommand::SaveState { slot: 5 },
+            HostCommand::DumpState {
+                slot: 5,
+                revision: 11,
+            },
             HostCommand::Quit,
         ];
 
@@ -588,6 +628,11 @@ mod protocol_tests {
             HostEvent::Removed {
                 slot: 1,
                 revision: 5,
+            },
+            HostEvent::State {
+                slot: 1,
+                revision: 6,
+                values: vec![0.5, 1.0],
             },
             HostEvent::EditorOpened { slot: 1 },
             HostEvent::EditorClosed { slot: 1 },
@@ -629,6 +674,14 @@ mod protocol_tests {
             HostEvent::Ready { protocol } => assert_eq!(protocol, 0),
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    /// Slot indices stay 0-based on the wire; the numbers in front of the user
+    /// are 1-based, so the translation lives in exactly one place.
+    #[test]
+    fn slot_numbers_start_at_one() {
+        assert_eq!(slot_no(0), 1);
+        assert_eq!(slot_no(MAX_SLOTS - 1), MAX_SLOTS);
     }
 }
 

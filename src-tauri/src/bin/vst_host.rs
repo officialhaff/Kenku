@@ -105,12 +105,16 @@ enum GuiMsg {
         /// Restore the parameters saved for this pair instead of the target slot
         /// (a move points it at the source slot).
         state_from: Option<SlotStateRef>,
+        /// Values to apply instead of any snapshot (a preset was loaded).
+        values: Option<Vec<f32>>,
     },
     Remove { slot: usize, revision: u64 },
     OpenEditor { slot: usize },
     CloseEditor { slot: usize },
     /// Persist the parameters of a slot's plugin before it is replaced.
     SaveState { slot: usize },
+    /// Report the current parameter values to the app (reply to `DumpState`).
+    Dump { slot: usize, revision: u64 },
     /// A plugin that was removed from the audio chain; destroying it must happen
     /// on the thread that created it.
     Reap(SlotRuntime),
@@ -382,11 +386,13 @@ fn gui_thread(
                     path,
                     revision,
                     state_from,
+                    values,
                 } => load_plugin(
                     slot,
                     &path,
                     revision,
                     state_from.as_ref(),
+                    values.as_deref(),
                     &shared,
                     &ctrl_tx,
                     &host,
@@ -402,6 +408,14 @@ fn gui_thread(
                 }
                 GuiMsg::SaveState { slot } => {
                     save_slot_state(slot, &slots[slot].path, &ctrl_tx);
+                }
+                GuiMsg::Dump { slot, revision } => {
+                    let values = dump_params(slot, &ctrl_tx).unwrap_or_default();
+                    send_event(&HostEvent::State {
+                        slot,
+                        revision,
+                        values,
+                    });
                 }
                 GuiMsg::OpenEditor { slot } => open_editor(slot, &mut slots),
                 GuiMsg::CloseEditor { slot } => close_editor(slot, &mut slots),
@@ -451,6 +465,7 @@ fn load_plugin(
     path: &str,
     revision: u64,
     state_from: Option<&SlotStateRef>,
+    values: Option<&[f32]>,
     shared: &Shared,
     ctrl_tx: &mpsc::Sender<CtrlMsg>,
     host: &Arc<Mutex<SampleHost>>,
@@ -488,11 +503,28 @@ fn load_plugin(
     instance.init();
     // A fresh instance starts with its defaults; put the saved values back so a
     // plugin that was moved to another slot keeps sounding the same. The snapshot
-    // lives under (path, slot), so a move passes the source slot explicitly.
-    let state_ref = state_from
-        .map(|source| (source.path.as_str(), source.slot))
-        .unwrap_or((path, slot));
-    restore_slot_params(&mut instance, state_ref.0, state_ref.1);
+    // lives under (path, slot), so a move passes the source slot explicitly. A
+    // preset brings its own values, which then win over the slot snapshot.
+    match values {
+        Some(values) if !values.is_empty() => {
+            let applied = apply_params(&mut instance, values);
+            eprintln!(
+                "[vst] slot {}: applied {applied} preset parameters for {path}{}",
+                slot_no(slot),
+                if applied < values.len() {
+                    format!(" ({} ignored: the plugin has fewer parameters)", values.len() - applied)
+                } else {
+                    String::new()
+                }
+            );
+        }
+        _ => {
+            let state_ref = state_from
+                .map(|source| (source.path.as_str(), source.slot))
+                .unwrap_or((path, slot));
+            restore_slot_params(&mut instance, state_ref.0, state_ref.1);
+        }
+    }
 
     let block = (shared.block_size() as usize).max(64);
     let (editor, runtime) = SlotRuntime::prepare(instance, shared.sample_rate(), block);
@@ -516,34 +548,43 @@ fn load_plugin(
     });
 }
 
-/// Writes the current parameter values of a slot to the plugin's state file.
+/// Reads the current parameter values of a slot from the audio thread.
 ///
-/// Runs on the GUI thread: the instance itself belongs to the audio thread, so
-/// the values are read back through the control channel (one-shot, a couple of
-/// microseconds of work on the audio thread).
+/// The instance itself belongs to the audio thread, so the values are read back
+/// through the control channel (one-shot, a couple of microseconds of work
+/// there). `None` means "no plugin in the slot" or "did not answer".
+fn dump_params(slot: usize, ctrl_tx: &mpsc::Sender<CtrlMsg>) -> Option<Vec<f32>> {
+    let (reply, rx) = mpsc::channel();
+    ctrl_tx.send(CtrlMsg::Dump { slot, reply }).ok()?;
+    match rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(values) => values,
+        Err(_) => {
+            eprintln!("[vst] slot {}: parameter dump timed out", slot_no(slot));
+            None
+        }
+    }
+}
+
+/// Writes the current parameter values of a slot to the plugin's state file.
 fn save_slot_state(slot: usize, plugin_path: &str, ctrl_tx: &mpsc::Sender<CtrlMsg>) {
     if plugin_path.is_empty() {
         return;
     }
-    let (reply, rx) = mpsc::channel();
-    if ctrl_tx.send(CtrlMsg::Dump { slot, reply }).is_err() {
+    // A plugin without parameters has nothing worth remembering.
+    let Some(values) = dump_params(slot, ctrl_tx).filter(|values| !values.is_empty()) else {
         return;
-    }
-    let values = match rx.recv_timeout(Duration::from_secs(2)) {
-        Ok(Some(values)) if !values.is_empty() => values,
-        Ok(_) => return, // nothing loaded (yet) or the plugin has no parameters
-        Err(_) => {
-            eprintln!("[vst] slot {slot}: parameter dump timed out");
-            return;
-        }
     };
     match vst_state::save(plugin_path, slot, &values) {
         Ok(file) => eprintln!(
-            "[vst] slot {slot}: saved {} parameters -> {}",
+            "[vst] slot {}: saved {} parameters -> {}",
+            slot_no(slot),
             values.len(),
             file.display()
         ),
-        Err(err) => eprintln!("[vst] slot {slot}: could not save the settings: {err}"),
+        Err(err) => eprintln!(
+            "[vst] slot {}: could not save the settings: {err}",
+            slot_no(slot)
+        ),
     }
 }
 
@@ -552,23 +593,35 @@ fn restore_slot_params(instance: &mut PluginInstance, plugin_path: &str, slot: u
     let Some(values) = vst_state::load(plugin_path, slot) else {
         return;
     };
-    let count = instance.get_info().parameters.max(0) as usize;
-    let applied = values.len().min(count);
+    let applied = apply_params(instance, &values);
     if applied == 0 {
         return;
     }
+    eprintln!(
+        "[vst] restored {applied} parameters for {plugin_path} (slot {})",
+        slot_no(slot)
+    );
+}
+
+/// Writes `values` into an instance and returns how many were used.
+///
+/// A plugin update may change the parameter count, so the shorter of the two
+/// wins instead of failing the whole load.
+fn apply_params(instance: &mut PluginInstance, values: &[f32]) -> usize {
+    let count = instance.get_info().parameters.max(0) as usize;
+    let applied = values.len().min(count);
     let params = instance.get_parameter_object();
     for index in 0..applied {
         params.set_parameter(index as i32, values[index]);
     }
-    eprintln!("[vst] restored {applied} parameters for {plugin_path} (slot {slot})");
+    applied
 }
 
 fn open_editor(slot: usize, slots: &mut [GuiSlot]) {
     let state = &mut slots[slot];
     if state.window != 0 {
         send_event(&HostEvent::Error {
-            message: format!("slot {slot}: editor already open"),
+            message: format!("slot {}: editor already open", slot_no(slot)),
         });
         return;
     }
@@ -587,7 +640,7 @@ fn open_editor(slot: usize, slots: &mut [GuiSlot]) {
     if height < 100 {
         height = 100;
     }
-    let title = format!("Kenku - {} (slot {slot})", state.name);
+    let title = format!("Kenku - {} (slot {})", state.name, slot_no(slot));
     let Some(hwnd) = editor_window::create(
         width,
         height,
@@ -690,6 +743,7 @@ fn main() {
                 path,
                 revision,
                 state_from,
+                values,
             } => {
                 if slot >= MAX_SLOTS {
                     send_event(&HostEvent::LoadError {
@@ -703,6 +757,7 @@ fn main() {
                         path,
                         revision,
                         state_from,
+                        values,
                     });
                 }
             }
@@ -732,6 +787,18 @@ fn main() {
             HostCommand::SaveState { slot } => {
                 if slot < MAX_SLOTS {
                     let _ = gui_tx.send(GuiMsg::SaveState { slot });
+                }
+            }
+            HostCommand::DumpState { slot, revision } => {
+                if slot < MAX_SLOTS {
+                    let _ = gui_tx.send(GuiMsg::Dump { slot, revision });
+                } else {
+                    // Answer anyway: the caller is waiting for this revision.
+                    send_event(&HostEvent::State {
+                        slot,
+                        revision,
+                        values: Vec::new(),
+                    });
                 }
             }
             HostCommand::Quit => {

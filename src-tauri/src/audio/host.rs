@@ -8,11 +8,12 @@
 //! process) the audio path keeps running in bypass mode and the manager can
 //! respawn it and reload the plugin chain.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 
 use parking_lot::Mutex;
@@ -31,7 +32,7 @@ use windows::Win32::System::Threading::{
 use std::time::{Duration, Instant};
 
 use crate::audio::pe;
-use crate::audio::shared::{self, HostCommand, HostEvent, Shared, SlotStateRef, MAX_SLOTS};
+use crate::audio::shared::{self, slot_no, HostCommand, HostEvent, Shared, SlotStateRef, MAX_SLOTS};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VstSlotInfo {
@@ -191,6 +192,9 @@ pub struct HostManager {
     /// started host as dead.
     generation: Arc<AtomicU64>,
     registry: Arc<Mutex<SlotRegistry>>,
+    /// Callers waiting for a `DumpState` reply, keyed by the revision their
+    /// request carried: the reader thread hands the values over and drops it.
+    dumps: Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<f32>>>>>,
     /// Source of the per-operation ids carried by `Load`/`Remove` and echoed back
     /// in the reply, so stale events cannot clobber a newer slot state.
     revision: AtomicU64,
@@ -239,6 +243,7 @@ impl HostManager {
             alive: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
             registry: Arc::new(Mutex::new(SlotRegistry::new())),
+            dumps: Arc::new(Mutex::new(HashMap::new())),
             revision: AtomicU64::new(0),
             host_path: Self::host_path(),
         }
@@ -345,6 +350,9 @@ impl HostManager {
         }
         inner.stdin = None;
         self.alive.store(false, Ordering::Release);
+        // Nobody is going to answer a pending dump any more: wake the waiters
+        // instead of letting them run into their timeout.
+        self.dumps.lock().clear();
 
         self.spawn_host(inner)?;
 
@@ -373,6 +381,7 @@ impl HostManager {
                 path,
                 revision,
                 state_from: None,
+                values: None,
             })?;
         }
         Ok(())
@@ -425,7 +434,10 @@ impl HostManager {
         let alive = Arc::clone(&self.alive);
         let generations = Arc::clone(&self.generation);
         let registry = Arc::clone(&self.registry);
-        thread::spawn(move || read_stdout(stdout, alive, generations, generation, registry));
+        let dumps = Arc::clone(&self.dumps);
+        thread::spawn(move || {
+            read_stdout(stdout, alive, generations, generation, registry, dumps)
+        });
 
         Ok(())
     }
@@ -451,6 +463,32 @@ impl HostManager {
         slot: usize,
         path: &str,
         state_from: Option<SlotStateRef>,
+    ) -> Result<(), String> {
+        self.load_impl(slot, path, state_from, None)
+    }
+
+    /// Loads a plugin and applies `values` instead of the snapshot saved for the
+    /// target slot - that is how a preset brings its chain back.
+    pub fn load_with_values(
+        &self,
+        slot: usize,
+        path: &str,
+        values: Vec<f32>,
+    ) -> Result<(), String> {
+        self.load_impl(slot, path, None, Some(values))?;
+        // The preset's values only live in the new instance so far. Write them to
+        // the slot snapshot too, so a host restart (a different buffer size, a
+        // crash) reloads the same settings instead of the plugin defaults.
+        let _ = self.save_state(slot);
+        Ok(())
+    }
+
+    fn load_impl(
+        &self,
+        slot: usize,
+        path: &str,
+        state_from: Option<SlotStateRef>,
+        values: Option<Vec<f32>>,
     ) -> Result<(), String> {
         if slot >= MAX_SLOTS {
             return Err("slot out of range".to_string());
@@ -481,6 +519,7 @@ impl HostManager {
             path: path.to_string(),
             revision,
             state_from,
+            values,
         }) {
             self.registry.lock().slots[slot] = None;
             return Err(err);
@@ -500,6 +539,50 @@ impl HostManager {
         let result = self.send(&HostCommand::Remove { slot, revision });
         self.registry.lock().slots[slot] = None;
         result
+    }
+
+    /// Occupied slots in chain order: `(slot, plugin name, plugin path)`.
+    pub fn loaded_slots(&self) -> Vec<(usize, String, String)> {
+        let registry = self.registry.lock();
+        registry
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, state)| {
+                state
+                    .as_ref()
+                    .map(|state| (slot, state.name.clone(), state.path.clone()))
+            })
+            .collect()
+    }
+
+    /// Reads the current parameter values of a slot's plugin back.
+    ///
+    /// The instance belongs to the host process, so this is a request/reply over
+    /// the command pipe: the host dumps the values on its audio thread and
+    /// answers with a `State` event that carries the same revision.
+    pub fn dump_state(&self, slot: usize) -> Result<Vec<f32>, String> {
+        if slot >= MAX_SLOTS {
+            return Err("slot out of range".to_string());
+        }
+        if self.registry.lock().slots[slot].is_none() {
+            return Err("no plugin in this slot".to_string());
+        }
+
+        let revision = self.next_revision();
+        let (reply, rx) = mpsc::channel();
+        self.dumps.lock().insert(revision, reply);
+        if let Err(err) = self.send(&HostCommand::DumpState { slot, revision }) {
+            self.dumps.lock().remove(&revision);
+            return Err(err);
+        }
+        match rx.recv_timeout(Duration::from_secs(2)) {
+            Ok(values) => Ok(values),
+            Err(_) => {
+                self.dumps.lock().remove(&revision);
+                Err("the plugin did not answer in time".to_string())
+            }
+        }
     }
 
     /// Asks the host to write the slot's plugin parameters to disk.
@@ -531,6 +614,8 @@ impl HostManager {
     /// Called when the application is closing: the host owns the plugin instances
     /// (and their settings), so it has to flush them before the process goes away.
     pub fn shutdown(&self) {
+        // Nothing is going to answer a waiting dump any more.
+        self.dumps.lock().clear();
         let mut inner = self.inner.lock();
         if inner.stdin.is_some() {
             let _ = inner.write(&HostCommand::Quit);
@@ -749,6 +834,7 @@ fn read_stdout(
     generations: Arc<AtomicU64>,
     generation: u64,
     registry: Arc<Mutex<SlotRegistry>>,
+    dumps: Arc<Mutex<HashMap<u64, mpsc::Sender<Vec<f32>>>>>,
 ) {
     let reader = BufReader::new(stdout);
     for line in reader.lines() {
@@ -797,7 +883,7 @@ fn read_stdout(
                 message,
                 revision,
             } => {
-                eprintln!("[vst] slot {slot} failed to load: {message}");
+                eprintln!("[vst] slot {} failed to load: {message}", slot_no(slot));
                 let mut registry = registry.lock();
                 if slot < MAX_SLOTS
                     && registry.slots[slot]
@@ -807,7 +893,23 @@ fn read_stdout(
                 {
                     registry.slots[slot] = None;
                 }
-                registry.error = Some(format!("slot {slot}: {message}"));
+                registry.error = Some(format!("slot {}: {message}", slot_no(slot)));
+            }
+            HostEvent::State {
+                slot,
+                revision,
+                values,
+            } => {
+                // A dump is one-shot: when the caller already gave up (timeout,
+                // restart) the reply simply has nobody to go to.
+                if let Some(reply) = dumps.lock().remove(&revision) {
+                    let _ = reply.send(values);
+                } else {
+                    eprintln!(
+                        "[vst] slot {}: dropping a late parameter dump",
+                        slot_no(slot)
+                    );
+                }
             }
             HostEvent::EditorOpened { slot } => {
                 if slot < MAX_SLOTS {
@@ -827,12 +929,12 @@ fn read_stdout(
                 }
             }
             HostEvent::EditorError { slot, message } => {
-                eprintln!("[vst] slot {slot} editor: {message}");
+                eprintln!("[vst] slot {} editor: {message}", slot_no(slot));
                 let mut registry = registry.lock();
                 if let Some(open) = registry.editors_open.get_mut(slot) {
                     *open = false;
                 }
-                registry.error = Some(format!("slot {slot} editor: {message}"));
+                registry.error = Some(format!("slot {} editor: {message}", slot_no(slot)));
             }
             HostEvent::Error { message } => {
                 eprintln!("[vst] host error: {message}");
@@ -857,6 +959,8 @@ fn read_stdout(
     // current generation - a respawn may already have succeeded.
     if generations.load(Ordering::SeqCst) == generation {
         alive.store(false, Ordering::Release);
+        // Pending dumps die with the process; do not leave callers waiting.
+        dumps.lock().clear();
         let mut registry = registry.lock();
         for open in registry.editors_open.iter_mut() {
             *open = false;

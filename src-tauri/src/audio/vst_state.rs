@@ -110,7 +110,8 @@ fn parse(bytes: &[u8]) -> Option<Vec<f32>> {
 }
 
 /// FNV-1a: tiny, dependency-free, and stable across runs - all a file name needs.
-fn fnv1a(bytes: &[u8]) -> u64 {
+/// Shared with `preset.rs`, which keys preset files the same way.
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in bytes {
         hash ^= *byte as u64;
