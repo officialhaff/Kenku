@@ -1,0 +1,24 @@
+{
+  "name": "kenku",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "npm run build:host && npm run stage:host:debug && tauri dev",
+    "dev:fast": "npm run build:host:fast && npm run stage:host:fast && cargo run --manifest-path src-tauri/Cargo.toml --profile fast",
+    "dev:release": "npm run build:host:release && npm run stage:host && tauri dev --release",
+    "build:host": "cargo build --manifest-path src-tauri/Cargo.toml --bin kenku-vst-host",
+    "build:host:fast": "cargo build --manifest-path src-tauri/Cargo.toml --profile fast --bin kenku-vst-host",
+    "build:host:release": "cargo build --release --manifest-path src-tauri/Cargo.toml --bin kenku-vst-host",
+    "stage:host": "node scripts/stage-host.mjs release",
+    "stage:host:fast": "node scripts/stage-host.mjs fast",
+    "stage:host:debug": "node scripts/stage-host.mjs debug",
+    "build": "npm run build:host:release && npm run stage:host && tauri build",
+    "bundle:fast": "cargo build --manifest-path src-tauri/Cargo.toml --profile fast --bins"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
+

@@ -1,0 +1,119 @@
+[package]
+name = "kenku"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["you"]
+edition = "2024"
+default-run = "kenku"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "kenku_lib"
+# Desktop-only build: an `rlib` is all `main.rs` and the integration tests need.
+# `staticlib`/`cdylib` are for `tauri android/ios` and they used to leave a
+# ~800 MB `.lib` plus a ~300 MB `.rlib` per rebuild inside `target/debug/build`,
+# which grew the build directory to tens of gigabytes.
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# --- Audio I/O ---
+cpal = "0.18"
+
+# --- Realtime-safe concurrency (audio thread) ---
+rtrb = "0.4"
+triple_buffer = "9"
+arc-swap = "1"
+basedrop = "0.1"
+parking_lot = "0.12"
+
+# --- DSP / built-in effects ---
+dasp_sample = "0.11"
+rubato = "5"
+realfft = "3"
+nnnoiseless = "0.5"
+
+# --- VST hosting (VST2 ready; VST3 raw bindings later) ---
+vst = "0.4"
+
+# --- File playback / soundboard ---
+symphonia = "0.6"
+rodio = "0.23"
+hound = "3"
+
+# --- Infrastructure ---
+toml = "0.8"
+anyhow = "1"
+thiserror = "2"
+directories = "5"
+
+# --- Out-of-process VST host (shared memory + native plugin window) ---
+shared_memory = "0.12"
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }
+
+# --- Native folder picker (VST plugin scanning) ---
+rfd = "0.15"
+
+# --- Process stats (CPU/RAM) ---
+sysinfo = "0.39"
+
+
+# --- Development builds ---
+# `tauri dev` uses the `dev` profile. An unoptimized (opt-level = 0) build makes
+# every per-sample loop in the audio pipeline (ring buffers, the denoiser and the
+# pitch shifter) 10-50x slower than release, which by itself is enough to miss
+# the real-time deadline and produce dropouts. Optimizing the dev profile keeps
+# `tauri dev` usable for audio work.
+[profile.dev]
+opt-level = 2
+# Full DWARF for every dependency is what makes `target/debug` enormous (see the
+# `crate-type` note above). Line tables keep backtraces useful for our own crate
+# and cost a fraction of the space.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+# Dependencies do not need debug info at all: nothing in them is stepped through.
+debug = false
+
+# Release-grade code generation without the slow LTO link step: use it when you
+# want the real audio performance of a release build but still rebuild often.
+#   npm run dev:fast      (builds both binaries + launches the app)
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+debug = 1
+incremental = true
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+[[bin]]
+name = "kenku-vst-host"
+path = "src/bin/vst_host.rs"

@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kenku — Voice Changer</title>
+    <script type="module" src="/main.js" defer></script>
+  </head>
+
+  <body>
+    <main class="app">
+      <header class="app-header">
+        <h1>KEN<span class="accent">KU</span></h1>
+        <p class="subtitle">real-time voice changer</p>
+      </header>
+
+      <div class="layout">
+        <div class="main-column">
+          <section class="panel">
+            <label class="field">
+              <span class="field-label">Input · microphone</span>
+              <select id="input-device"></select>
+            </label>
+
+            <label class="field">
+              <span class="field-label">Monitor · headphones / speakers</span>
+              <select id="monitor-device"></select>
+            </label>
+
+            <div class="monitor-switch" id="monitor-switch">
+              <label class="switch">
+                <input type="checkbox" id="monitor-enabled" checked />
+                <span class="switch-track"></span>
+                <span class="switch-label">Hear myself</span>
+              </label>
+              <span class="value" id="monitor-value">on</span>
+            </div>
+
+            <label class="field">
+              <span class="field-label">Virtual output · Discord / OBS</span>
+              <select id="cable-device"></select>
+              <span class="field-hint" id="cable-hint"></span>
+            </label>
+
+            <div class="effect">
+              <div class="effect-head">
+                <label class="switch">
+                  <input type="checkbox" id="pitch-enabled" />
+                  <span class="switch-track"></span>
+                  <span class="switch-label">Pitch shift</span>
+                </label>
+                <span class="value" id="pitch-value">off</span>
+              </div>
+              <label class="field effect-body" id="pitch-field" hidden>
+                <input
+                  type="range"
+                  id="pitch-slider"
+                  min="-12"
+                  max="12"
+                  step="1"
+                  value="0"
+                />
+              </label>
+            </div>
+
+            <div class="effect">
+              <div class="effect-head">
+                <label class="switch">
+                  <input type="checkbox" id="denoise-enabled" />
+                  <span class="switch-track"></span>
+                  <span class="switch-label">Noise reduction</span>
+                </label>
+                <span class="value" id="denoise-value">off</span>
+              </div>
+              <label class="field effect-body" id="denoise-field" hidden>
+                <input
+                  type="range"
+                  id="denoise-slider"
+                  min="0"
+                  max="100"
+                  step="1"
+                  value="0"
+                />
+              </label>
+            </div>
+
+            <label class="field">
+              <span class="field-label">Audio buffer (latency)</span>
+              <select id="buffer-size">
+                <option value="64">64 (1.3 ms)</option>
+                <option value="128">128 (2.7 ms)</option>
+                <option value="256" selected>256 (5.3 ms)</option>
+                <option value="512">512 (10.7 ms)</option>
+                <option value="1024">1024 (21.3 ms)</option>
+              </select>
+            </label>
+
+            <div class="actions">
+              <button id="start-btn" class="btn btn-primary">Start</button>
+              <button id="stop-btn" class="btn" disabled>Stop</button>
+              <button id="refresh-btn" class="btn btn-ghost" title="Reload device list">
+                Refresh
+              </button>
+            </div>
+
+            <div class="status">
+              <span id="status-dot" class="status-dot"></span>
+              <span id="status-text">stopped</span>
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2 class="panel-title">VST Plugins</h2>
+
+            <div class="vst-load">
+              <button
+                id="vst-browse-btn"
+                class="btn btn-ghost"
+                title="Choose a folder and scan for VST2 plugins"
+              >
+                Browse…
+              </button>
+              <select id="vst-slot" class="vst-slot-select"></select>
+              <input
+                id="vst-path"
+                class="text-input"
+                type="text"
+                placeholder="C:\path\to\plugin.dll"
+              />
+              <button id="vst-load-btn" class="btn btn-primary">Load</button>
+            </div>
+
+            <div id="vst-slots" class="vst-slots"></div>
+
+            <div class="status">
+              <span id="vst-dot" class="status-dot"></span>
+              <span id="vst-text">vst host: stopped</span>
+            </div>
+          </section>
+        </div>
+
+        <aside class="side-column">
+          <section class="panel">
+            <h2 class="panel-title">Audio</h2>
+            <div class="stat-row">
+              <span>Latency</span><span id="latency-value">—</span>
+            </div>
+            <div class="stat-row">
+              <span>Rate / block</span><span id="sample-rate-value">—</span>
+            </div>
+            <div class="stat-row">
+              <span>Xruns</span><span id="xrun-value">—</span>
+            </div>
+            <div class="stat-row">
+              <span>Sinks</span><span id="sinks-value">—</span>
+            </div>
+            <div class="stat-row">
+              <span>Cable</span>
+              <span class="meter" title="Level arriving on the virtual cable"
+                ><span class="meter-fill" id="cable-meter"></span
+              ></span>
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2 class="panel-title">System</h2>
+            <div class="stat-row"><span>App CPU</span><span id="cpu-value">—</span></div>
+            <div class="stat-row"><span>App RAM</span><span id="ram-value">—</span></div>
+            <div class="stat-row"><span>VST CPU</span><span id="vst-cpu-value">—</span></div>
+            <div class="stat-row"><span>VST RAM</span><span id="vst-ram-value">—</span></div>
+          </section>
+        </aside>
+      </div>
+    </main>
+
+    <div id="vst-modal" class="modal-overlay hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <span class="modal-title">Select a plugin</span>
+          <button id="vst-modal-close" class="btn btn-ghost">Close</button>
+        </div>
+        <div class="modal-actions">
+          <button id="vst-modal-browse" class="btn">Browse folder…</button>
+          <span class="modal-hint" id="vst-scan-hint"></span>
+        </div>
+        <div id="vst-scan" class="scan hidden">
+          <div class="scan-bar">
+            <div class="scan-bar-fill" id="vst-scan-fill"></div>
+          </div>
+          <div class="scan-status">
+            <span class="scan-spinner"></span>
+            <span class="scan-current" id="vst-scan-current">Scanning…</span>
+          </div>
+          <div class="scan-counts" id="vst-scan-counts"></div>
+        </div>
+        <div id="vst-modal-list" class="modal-list"></div>
+      </div>
+    </div>
+  </body>
+</html>

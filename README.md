@@ -1,0 +1,227 @@
+# Kenku — real-time voice changer
+
+A Tauri + Rust voice changer: microphone → built-in DSP → VST2 plugins → monitor.
+
+## How the audio path is built (and why it no longer crackles)
+
+```
+ cpal capture callback            worker thread                     cpal playback callback
+ ─────────────────────    ──────────────────────────────    ─────────────────────────────
+ mic samples  ──ring──▶  DSP (denoise/pitch) -> shared ──▶  … ──ring──▶  monitor
+                         │  ring -> kenku-vst-host (VST2)  │
+                         └────────── shared memory ────────┘
+```
+
+Design rules that the implementation is built around — each one fixes a class of
+glitches that the previous version had:
+
+1. **Nothing but ring-buffer copies runs on a device callback.** The neural
+   denoiser, the pitch shifter and the whole VST round trip live on a dedicated
+   worker thread, so a slow effect or a slow plugin can never stall capture or
+   playback.
+2. **Everything is frame aligned.** Interleaved audio is only moved in whole
+   frames (`audio/shared.rs`, `audio/engine.rs`). Moving a partial frame shifts
+   the L/R phase permanently and turns the output into harsh noise.
+3. **Plugins always get a full, fixed block.** `kenku-vst-host` accumulates
+   capture into exact `block`-sized blocks and calls the plugin with `block`
+   fresh frames. Handing a plugin a partial buffer with stale samples at the end
+   makes it advance its internal timeline faster than real time, which
+   detunes/compresses/garbles everything it outputs.
+4. **A real jitter buffer between the device clocks.** Every destination gets its
+   own ring buffer, primed with ~4 device periods before the stream starts, and
+   its level is regulated: silence is inserted if it starves, the surplus is
+   spliced out (short crossfade) if a stall pushed it up, and a big backlog is
+   dropped once with a fade. That way the latency stays where it belongs instead
+   of growing after every hiccup.
+5. **Audio threads use MMCSS** (`Pro Audio` task, `audio/rt.rs`), which is how
+   DAWs get scheduled ahead of normal application work.
+6. **Nothing heavy runs on the UI path.** The stats command only refreshes the
+   two processes it displays, the VST slot list is only re-rendered when it
+   actually changes, and slider moves are coalesced to one IPC call per frame.
+7. **The plugin scanner never loads a DLL.** Entry points are found by reading
+   the PE export table (`audio/pe.rs`) instead of calling `LoadLibrary`, so
+   scanning cannot run foreign code (Waves/Arturia/iLok-wrapped plugins can hang
+   or pop dialogs when loaded outside a DAW) and a folder of ~80 plugins is
+   scanned in tens of milliseconds. Progress is streamed to the UI per file.
+8. **Built-in effects can be switched off completely.** The pitch shifter and the
+   noise reduction each have a switch; off means the neutral parameter value,
+   which makes the Rust side take a bit-exact bypass path (no copies, no DSP, and
+   the denoiser's neural model is not even allocated).
+9. **One thread owns every plugin.** In the host process, plugin creation,
+   `resume`, editor calls, `suspend` and destruction all run on the GUI thread
+   (which also pumps the Win32 message queue); only `process()` runs on the audio
+   thread. GUI libraries such as JUCE bind their message manager to the thread
+   that instantiated the plugin, so calling `effEditGetRect`/`effEditOpen` from
+   another thread deadlocks *inside the plugin* - some editors never appeared and
+   the slot stayed "already open" forever (Valhalla plugins did exactly this).
+10. **Several destinations at once.** The processed voice is written to an
+    optional local monitor (headphones/speakers) *and* to an optional virtual
+    output (VB-CABLE, VoiceMeeter, ...) that other applications record. Each
+    destination is an independent WASAPI stream with its own clock and buffer, so
+    a misbehaving cable cannot disturb monitoring and vice versa. A destination
+    that refuses to start (or whose device dies mid-session) is dropped instead of
+    being fed forever, and the worker applies back-pressure rather than spinning
+    when no destination has room.
+11. **Monitoring is a live switch.** "Hear myself" does not restart anything: the
+    monitor stream keeps running and simply receives silence while it is off, so
+    the virtual output is untouched and the toggle costs no latency. The choice
+    survives restarts and is stored in the webview's local storage.
+
+## Sending the processed voice to Discord / OBS
+
+1. Install [VB-CABLE](https://vb-audio.com/Cable/) (a virtual audio driver; a
+   reboot may be needed). It provides a playback endpoint (`CABLE Input`) and a
+   recording endpoint (`CABLE Output`).
+2. In Kenku pick your headphones/speakers as **Monitor** and the cable as
+   **Virtual output**. Only one of them is required.
+3. Turn **Hear myself** off while you are in a call (the switch under the monitor
+   device). It mutes only the local monitor - the cable, OBS and Discord keep
+   receiving the processed voice. The stream stays open, so switching it back on
+   is instant and adds no latency.
+4. In the other application choose `CABLE Output` as its microphone:
+   * Discord → Settings → Voice & Video → Input Device → `CABLE Output`;
+   * turn **off** Noise Suppression (Krisp), Echo Cancellation and Automatic
+     Gain Control, otherwise Discord will undo the pitch shift/denoise;
+   * OBS → Audio → Mic/Auxiliary → `CABLE Output`.
+5. Windows: set `CABLE Input` to 48 kHz (Sound → Properties → Advanced), leave
+   its volume at 100 % and do **not** enable "Listen to this device" on
+   `CABLE Output` if Kenku already monitors locally.
+
+The **Cable** meter in the Audio panel shows the level arriving on the cable's
+recording side - exactly what the other application records. If it moves while
+you speak, the routing works.
+
+The VST stage runs out of process (`kenku-vst-host`), so a crashing plugin cannot
+take the application down: audio keeps flowing while the host is restarted and
+the plugin chain is reloaded from the saved paths.
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `src-tauri/src/audio/engine.rs` | stream setup, worker thread, jitter buffer, drift correction |
+| `src-tauri/src/audio/effects.rs` | noise reduction (`nnnoiseless`) and pitch shifting, per channel, 1:1 |
+| `src-tauri/src/audio/host.rs` | out-of-process VST host manager (spawn, commands, status) |
+| `src-tauri/src/audio/pe.rs` | PE export reader used by the plugin scanner |
+| `src-tauri/src/audio/rt.rs` | Windows real-time scheduling helpers |
+| `src-tauri/src/audio/shared.rs` | shared-memory ring buffers exchanged with the host |
+| `src-tauri/src/bin/vst_host.rs` | the VST2 host process (fixed-block processing, plugin editors) |
+| `src/` | vanilla HTML/CSS/JS UI |
+
+## Running it (and picking an optimization level)
+
+`cargo run` - which `tauri dev` uses internally - builds **only the default
+binary**, so the `kenku-vst-host` helper has to be built explicitly. The npm
+scripts below do that for you:
+
+| Command | Profile | When to use |
+| --- | --- | --- |
+| `npm run dev` | `dev` (opt-level 2, deps at 3) | day to day work; audio is already fast enough |
+| `npm run dev:fast` | `fast` (release codegen, no LTO) | measure real performance, still quick to rebuild |
+| `npm run dev:release` | `release` (LTO, 1 codegen unit, stripped) | final check, slowest to link |
+| `npm run build` | `release` + bundler | installer / distributable |
+
+Notes:
+
+* Plain `npm run tauri dev` still works but does **not** rebuild
+  `kenku-vst-host`. If the helper binary is missing, the VST panel says so and
+  the audio runs in bypass mode; `npm run build:host` fixes it once.
+* `npm run dev:fast` / `npm run dev:release` start the binary directly instead of
+  going through `tauri dev`. The frontend is embedded at compile time, so the app
+  behaves exactly like the shipped one - restart it to pick up UI changes.
+* The `release`/`fast` profiles use `panic = "abort"`: an unexpected panic kills
+  the process instead of unwinding.
+
+### Building a distributable
+
+```bash
+npm install     # once: pulls the Tauri CLI
+npm run build   # release host -> staged as an external binary -> tauri build
+```
+
+| Artifact | What it is |
+| --- | --- |
+| `src-tauri/target/release/kenku.exe` | the app itself |
+| `src-tauri/target/release/kenku-vst-host.exe` | helper process that hosts VST2 plugins |
+| `src-tauri/target/release/bundle/nsis/*-setup.exe` | installer (NSIS) |
+| `src-tauri/target/release/bundle/msi/*.msi` | installer (WiX) |
+
+For a **portable** copy take both executables and keep them in the same folder:
+`kenku-vst-host.exe` must sit next to `kenku.exe`, otherwise the app still starts
+but the VST stage stays disabled ("host: not found" in the panel). `npm run build`
+stages the helper as `src-tauri/binaries/kenku-vst-host-<target-triple>.exe`,
+which is what `bundle.externalBin` in `tauri.conf.json` consumes - that is how the
+installers get it. `tauri-build` validates the file, so a build without it fails
+loudly instead of shipping a broken installer.
+
+The first release build is slow (LTO, one codegen unit). For daily use
+`npm run dev` / `npm run dev:fast` are enough.
+
+### Disk usage
+
+`target/` is the only large directory: a full `debug` + `release` pair is ~4-5 GB.
+Two settings keep it from exploding (they matter, the default layout reached
+34 GB here):
+
+* `crate-type = ["rlib"]` - the `staticlib`/`cdylib` artifacts that `tauri`
+  templates add for mobile left a ~800 MB `.lib` plus a ~300 MB `.rlib` in
+  `target/<profile>/build/kenku/<hash>/out/` **on every rebuild**, and cargo never
+  removes the old hash directories;
+* `debug = "line-tables-only"` for our crate and `debug = false` for dependencies.
+
+If it grows again:
+
+```bash
+cargo clean --profile dev      # drop the dev build (npm run dev rebuilds it)
+cargo clean --profile release  # drop the release build + bundled installers
+cargo clean                    # everything
+```
+
+`dist/` always keeps a ready-to-run copy of the last release build
+(`kenku.exe` + `kenku-vst-host.exe`), so cleaning the target directory never
+leaves you without a working app.
+
+### What the app needs at runtime
+
+| Requirement | Shipped with the app? | Notes |
+| --- | --- | --- |
+| Windows 10/11 x64 | - | WASAPI plus `avrt.dll` for MMCSS real-time threads |
+| WebView2 runtime | installer downloads it when missing | preinstalled on Windows 11 and on any Windows 10 with Edge |
+| Visual C++ redistributable | not needed | the exe only imports the OS UCRT (`api-ms-win-crt-runtime-l1-1-0.dll`) |
+| `kenku-vst-host.exe` | yes (`externalBin`) | same folder as `kenku.exe` |
+| Denoiser model | yes | `nnnoiseless` embeds `weights.rnn` (~85 KB) at compile time |
+| VST2 plugins | no | the user picks a folder to scan; without plugins it is a plain voice changer |
+| VB-Cable / VoiceMeeter | no | only for routing the voice into Discord/OBS; everything else works without it |
+| Internet | only for the first bundle | the bundler downloads NSIS and WiX once |
+
+### Tests
+
+```bash
+cd src-tauri
+cargo test                          # DSP, ring buffers, pipeline worker, sinks
+cargo test --test vst_plugin_smoke  # opt-in, needs a real plugin, e.g.:
+#   $env:KENKU_TEST_VST = 'C:\Program Files\Steinberg\VSTPlugins\FabFilter\FabFilter Micro.dll'
+cargo test --test real_sinks        # opt-in, real devices:
+#   $env:KENKU_TEST_INPUT   = 'Микрофон (fifine Microphone)'
+#   $env:KENKU_TEST_MONITOR = 'Динамики (3- USB Audio CODEC )'
+#   $env:KENKU_TEST_CABLE   = 'CABLE Input (VB-Audio Virtual Cable)'
+```
+
+`real_sinks` starts the actual pipeline with two real destinations, lets it run
+and asserts that the steady state has no glitches, no lost samples and that the
+cable's recording side receives the signal. The tests of that file share the
+physical endpoints, so they take a process-wide lock and run one at a time. Pick
+a **silent** monitor (S/PDIF or an HDMI output without speakers) when running it
+unattended - the microphone is routed there at unity gain.
+
+The diagnostics panel in the app shows the estimated latency, the negotiated
+sample rate/block size and the number of xruns/dropped samples, which makes
+glitches measurable instead of guesswork.
+
+## Notes
+
+* Only **VST2** plugins (`.dll` exporting `VSTPluginMain`) can be hosted; VST3
+  plugins are not supported by the `vst` crate.
+* Pitch shifting is a time-domain shifter (two crossfaded delay-line heads) and
+  adds roughly half a window of latency (~21 ms) while it is enabled.
+

@@ -1,0 +1,790 @@
+//! Manager for the out-of-process VST host (main-app side).
+//!
+//! Owns the shared-memory mapping (created here, opened by the host), spawns and
+//! monitors the host process, and forwards control commands over stdin. Audio is
+//! exchanged directly through the shared ring buffers.
+//!
+//! The host is treated as disposable: if it dies (a crashing plugin, a killed
+//! process) the audio path keeps running in bypass mode and the manager can
+//! respawn it and reload the plugin chain.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+
+use parking_lot::Mutex;
+use serde::Serialize;
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
+    JobObjectExtendedLimitInformation, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, OpenProcess, SetEvent, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+};
+
+use crate::audio::pe;
+use crate::audio::shared::{self, HostCommand, HostEvent, Shared, MAX_SLOTS};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VstSlotInfo {
+    pub name: Option<String>,
+    /// True while the host is still instantiating the plugin.
+    pub loading: bool,
+    /// True while the plugin's editor window is open.
+    pub editor_open: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VstStatus {
+    pub alive: bool,
+    pub ready: bool,
+    /// Last startup failure (for example: the helper binary was never built).
+    pub error: Option<String>,
+    pub slots: Vec<VstSlotInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VstPluginInfo {
+    pub name: String,
+    pub path: String,
+}
+
+/// Per-slot bookkeeping: the path is remembered so the chain can be restored if
+/// the host process has to be restarted.
+#[derive(Debug, Clone)]
+struct SlotState {
+    path: String,
+    name: String,
+    loading: bool,
+}
+
+/// Everything the UI needs to know about the plugin slots. One mutex for all of
+/// it keeps the lock ordering trivial (the manager lock is always taken first).
+struct SlotRegistry {
+    slots: Vec<Option<SlotState>>,
+    editors_open: Vec<bool>,
+    /// Last error reported by the host process, surfaced in the UI.
+    error: Option<String>,
+}
+
+impl SlotRegistry {
+    fn new() -> Self {
+        Self {
+            slots: (0..MAX_SLOTS).map(|_| None).collect(),
+            editors_open: vec![false; MAX_SLOTS],
+            error: None,
+        }
+    }
+}
+
+/// Handles for the out-of-process VST stage, handed to the worker thread.
+pub struct VstIo {
+    shared: Arc<Shared>,
+    alive: Arc<AtomicBool>,
+    event: Arc<InputEvent>,
+}
+
+impl VstIo {
+    #[inline]
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    /// True once the host process has opened the mapping and started its audio
+    /// thread. Until then audio should bypass the plugin chain.
+    pub fn is_ready(&self) -> bool {
+        self.shared.is_host_ready()
+    }
+
+    /// Wakes the host process up: new input is available.
+    #[inline]
+    pub fn signal(&self) {
+        self.event.signal();
+    }
+
+    pub fn free_input_frames(&self, channels: usize) -> usize {
+        self.shared.input_free_frames(channels)
+    }
+
+    /// Frames waiting in front of the host (round-trip backlog).
+    pub fn pending_input_frames(&self, channels: usize) -> usize {
+        self.shared.input_pending_frames(channels)
+    }
+
+    /// Throws away everything buffered on both sides of the round trip. Called
+    /// after a host restart so a new session never starts with stale audio.
+    pub fn reset(&self) {
+        self.shared.reset_rings();
+    }
+
+    pub fn pending_output_frames(&self, channels: usize) -> usize {
+        self.shared.output_pending_frames(channels)
+    }
+
+    /// Pushes whole frames; returns the number of frames accepted.
+    pub fn push_input(&self, samples: &[f32], channels: usize) -> usize {
+        self.shared.push_input_frames(samples, channels)
+    }
+
+    /// Pops whole frames; returns the number of frames read.
+    pub fn pop_output(&self, out: &mut [f32], channels: usize) -> usize {
+        self.shared.pop_output_frames(out, channels)
+    }
+
+    pub fn dropped_samples(&self) -> (u64, u64) {
+        self.shared.dropped_samples()
+    }
+}
+
+/// Cross-process auto-reset event, signaled when new input is pushed.
+pub struct InputEvent {
+    handle: windows::Win32::Foundation::HANDLE,
+}
+
+// Safety: a Win32 event handle is usable from any thread.
+unsafe impl Send for InputEvent {}
+unsafe impl Sync for InputEvent {}
+
+impl InputEvent {
+    pub fn create() -> Option<Self> {
+        unsafe {
+            let name = to_wide(shared::INPUT_EVENT);
+            let handle = CreateEventW(None, false, false, PCWSTR(name.as_ptr())).ok()?;
+            Some(Self { handle })
+        }
+    }
+
+    pub fn signal(&self) {
+        unsafe {
+            let _ = SetEvent(self.handle);
+        }
+    }
+}
+
+impl Drop for InputEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.handle);
+        }
+    }
+}
+
+fn to_wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+pub struct HostManager {
+    inner: Mutex<HostInner>,
+    alive: Arc<AtomicBool>,
+    /// Incremented on every spawn so a dying reader thread cannot mark a freshly
+    /// started host as dead.
+    generation: Arc<AtomicU64>,
+    registry: Arc<Mutex<SlotRegistry>>,
+    host_path: PathBuf,
+}
+
+struct HostInner {
+    shared: Option<Arc<Shared>>,
+    event: Option<Arc<InputEvent>>,
+    stdin: Option<ChildStdin>,
+    child: Option<Child>,
+    config: Option<(u32, u32, u32)>,
+    /// Why the host could not be started, if it could not be started.
+    error: Option<String>,
+}
+
+impl HostInner {
+    /// Writes one JSON command to the host's stdin.
+    ///
+    /// Kept separate from `HostManager::send` so callers that already hold the
+    /// manager lock (for example when replaying the plugin chain after a
+    /// restart) do not deadlock on a second lock attempt.
+    fn write(&mut self, cmd: &HostCommand) -> Result<(), String> {
+        let stdin = self
+            .stdin
+            .as_mut()
+            .ok_or_else(|| "vst host is not running".to_string())?;
+        let line = serde_json::to_string(cmd).map_err(|e| e.to_string())?;
+        writeln!(stdin, "{line}")
+            .and_then(|_| stdin.flush())
+            .map_err(|_| "vst host stopped responding".to_string())
+    }
+}
+
+impl HostManager {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(HostInner {
+                shared: None,
+                event: None,
+                stdin: None,
+                child: None,
+                config: None,
+                error: None,
+            }),
+            alive: Arc::new(AtomicBool::new(false)),
+            generation: Arc::new(AtomicU64::new(0)),
+            registry: Arc::new(Mutex::new(SlotRegistry::new())),
+            host_path: Self::host_path(),
+        }
+    }
+
+    fn host_path() -> PathBuf {
+        let name = if cfg!(windows) {
+            "kenku-vst-host.exe"
+        } else {
+            "kenku-vst-host"
+        };
+
+        // The helper binary normally sits next to the app binary. During `cargo
+        // test`/`cargo run --example` the app binary lives in a subdirectory of
+        // `target/<profile>`, so walk up a few levels before giving up.
+        let exe = std::env::current_exe().ok();
+        if let Some(mut dir) = exe.as_ref().and_then(|p| p.parent()).map(PathBuf::from) {
+            for _ in 0..5 {
+                let candidate = dir.join(name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+                match dir.parent() {
+                    Some(parent) => dir = parent.to_path_buf(),
+                    None => break,
+                }
+            }
+        }
+
+        exe.as_ref()
+            .and_then(|p| p.parent().map(|d| d.join(name)))
+            .unwrap_or_else(|| PathBuf::from(name))
+    }
+
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    /// Returns the PID of the host process, if it is running.
+    pub fn host_pid(&self) -> Option<u32> {
+        let inner = self.inner.lock();
+        inner.child.as_ref().map(|c| c.id())
+    }
+
+    /// Ensures the shared mapping + event exist and the host process is running.
+    ///
+    /// Called on every start (and by the worker thread when it notices that the
+    /// host has died), so it must be cheap and idempotent.
+    pub fn ensure_started(
+        &self,
+        sample_rate: u32,
+        channels: u32,
+        block_size: u32,
+    ) -> Option<VstIo> {
+        let mut inner = self.inner.lock();
+
+        if inner.shared.is_none() || inner.event.is_none() {
+            inner.shared = create_shared();
+            inner.event = InputEvent::create().map(Arc::new);
+        }
+        let shared = inner.shared.clone()?;
+        let event = inner.event.clone()?;
+
+        let config = (sample_rate, channels, block_size);
+        let config_changed = inner.config != Some(config);
+        if config_changed {
+            shared.set_config(sample_rate, channels, block_size);
+            shared.reset_rings();
+            inner.config = Some(config);
+        }
+
+        // A different block size or channel count invalidates the buffers the
+        // loaded plugins were prepared with, so the host is restarted in that
+        // case as well.
+        if config_changed || !self.alive.load(Ordering::Acquire) {
+            match self.replace_host(&mut inner) {
+                Ok(()) => inner.error = None,
+                Err(err) => {
+                    eprintln!("[vst] could not start host: {err}");
+                    inner.error = Some(err);
+                    return None;
+                }
+            }
+        }
+
+        Some(VstIo {
+            shared,
+            alive: Arc::clone(&self.alive),
+            event,
+        })
+    }
+
+    /// Kills a stale host (if any) and starts a fresh one, restoring the plugin
+    /// chain that was loaded before.
+    fn replace_host(&self, inner: &mut HostInner) -> Result<(), String> {
+        if let Some(mut child) = inner.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        inner.stdin = None;
+        self.alive.store(false, Ordering::Release);
+
+        self.spawn_host(inner)?;
+
+        let loaded: Vec<(usize, String)> = {
+            let registry = self.registry.lock();
+            registry
+                .slots
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, state)| state.as_ref().map(|s| (slot, s.path.clone())))
+                .collect()
+        };
+        for (slot, path) in loaded {
+            inner.write(&HostCommand::Load { slot, path })?;
+        }
+        Ok(())
+    }
+
+    fn spawn_host(&self, inner: &mut HostInner) -> Result<(), String> {
+        // The helper is a separate binary: `cargo run` (which is what
+        // `tauri dev` invokes) only builds the default binary, so this file can
+        // legitimately be missing. Say so instead of failing obscurely.
+        if !self.host_path.is_file() {
+            return Err(format!(
+                "helper binary not found at {} - build it with `cargo build --bins` (or run `npm run dev`)",
+                self.host_path.display()
+            ));
+        }
+
+        let mut command = Command::new(&self.host_path);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        // Do not flash a console window for the helper process.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("{} could not be started: {e}", self.host_path.display()))?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "failed to open host stdin".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "failed to open host stdout".to_string())?;
+
+        kill_child_on_exit(child.id());
+
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.alive.store(true, Ordering::Release);
+        inner.stdin = Some(stdin);
+        inner.child = Some(child);
+
+        let alive = Arc::clone(&self.alive);
+        let generations = Arc::clone(&self.generation);
+        let registry = Arc::clone(&self.registry);
+        thread::spawn(move || read_stdout(stdout, alive, generations, generation, registry));
+
+        Ok(())
+    }
+
+    fn send(&self, cmd: &HostCommand) -> Result<(), String> {
+        let mut inner = self.inner.lock();
+        let result = inner.write(cmd);
+        if result.is_err() {
+            // Broken pipe: the host died. The next ensure/start respawns it.
+            self.alive.store(false, Ordering::Release);
+        }
+        result
+    }
+
+    pub fn load(&self, slot: usize, path: &str) -> Result<(), String> {
+        if slot >= MAX_SLOTS {
+            return Err("slot out of range".to_string());
+        }
+        if !path.to_lowercase().ends_with(".dll") {
+            return Err("only VST2 (.dll) plugins are supported".to_string());
+        }
+        if std::path::Path::new(path).exists() == false {
+            return Err(format!("plugin not found: {path}"));
+        }
+        let stem = std::path::Path::new(path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "plugin".to_string());
+        {
+            let mut registry = self.registry.lock();
+            registry.error = None;
+            registry.slots[slot] = Some(SlotState {
+                path: path.to_string(),
+                name: stem,
+                loading: true,
+            });
+        }
+        if let Err(err) = self.send(&HostCommand::Load {
+            slot,
+            path: path.to_string(),
+        }) {
+            self.registry.lock().slots[slot] = None;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn remove(&self, slot: usize) -> Result<(), String> {
+        if slot >= MAX_SLOTS {
+            return Err("slot out of range".to_string());
+        }
+        self.registry.lock().error = None;
+        let result = self.send(&HostCommand::Remove { slot });
+        self.registry.lock().slots[slot] = None;
+        result
+    }
+
+    pub fn open_editor(&self, slot: usize) -> Result<(), String> {
+        if slot >= MAX_SLOTS {
+            return Err("slot out of range".to_string());
+        }
+        // Take the lock in its own statement: a temporary guard would otherwise
+        // stay alive across the call to `send`, which takes the other lock.
+        let (missing, already_open) = {
+            let mut registry = self.registry.lock();
+            registry.error = None;
+            (
+                registry.slots[slot].is_none(),
+                registry.editors_open.get(slot).copied().unwrap_or(false),
+            )
+        };
+        if missing {
+            return Err("no plugin in this slot".to_string());
+        }
+        if already_open {
+            return Err("the editor of this slot is already open".to_string());
+        }
+        self.send(&HostCommand::OpenEditor { slot })
+    }
+
+    /// Asks the host to close the plugin's editor window (the plugin keeps its
+    /// state, so it can be reopened later).
+    pub fn close_editor(&self, slot: usize) -> Result<(), String> {
+        if slot >= MAX_SLOTS {
+            return Err("slot out of range".to_string());
+        }
+        self.registry.lock().error = None;
+        self.send(&HostCommand::CloseEditor { slot })
+    }
+
+    pub fn status(&self) -> VstStatus {
+        let (ready, startup_error) = {
+            let inner = self.inner.lock();
+            (
+                inner
+                    .shared
+                    .as_ref()
+                    .map(|s| s.is_host_ready())
+                    .unwrap_or(false),
+                inner.error.clone(),
+            )
+        };
+        let registry = self.registry.lock();
+        VstStatus {
+            alive: self.alive.load(Ordering::Acquire),
+            ready,
+            error: startup_error.or_else(|| registry.error.clone()),
+            slots: registry
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(slot, state)| VstSlotInfo {
+                    name: state.as_ref().map(|s| s.name.clone()),
+                    loading: state.as_ref().map(|s| s.loading).unwrap_or(false),
+                    editor_open: registry.editors_open.get(slot).copied().unwrap_or(false),
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Drop for HostManager {
+    fn drop(&mut self) {
+        // Kill the host process so it does not linger holding the shared mapping.
+        if let Some(mut child) = self.inner.get_mut().child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn create_shared() -> Option<Arc<Shared>> {
+    use shared_memory::{ShmemConf, ShmemError};
+
+    let shmem = match ShmemConf::new()
+        .size(shared::TOTAL_SIZE)
+        .os_id(shared::SHM_ID)
+        .create()
+    {
+        Ok(s) => s,
+        Err(ShmemError::MappingIdExists) => {
+            // A stale mapping from a previous run is still alive; try to reuse
+            // it, but only if it has the layout we expect.
+            eprintln!("[vst] reusing existing shared memory mapping");
+            let shmem = ShmemConf::new().os_id(shared::SHM_ID).open().ok()?;
+            let base = shmem.as_ptr();
+            std::mem::forget(shmem);
+            let shared = unsafe { Shared::from_ptr(base) };
+            if !shared.check_magic() {
+                eprintln!("[vst] stale shared memory has an incompatible layout");
+                return None;
+            }
+            shared.init_header();
+            return Some(Arc::new(shared));
+        }
+        Err(e) => {
+            eprintln!("[vst] failed to create shared memory: {e:?}");
+            return None;
+        }
+    };
+    let base = shmem.as_ptr();
+    // Keep the mapping alive for the whole app lifetime.
+    std::mem::forget(shmem);
+
+    let shared = unsafe { Shared::from_ptr(base) };
+    shared.init_header();
+    Some(Arc::new(shared))
+}
+
+fn read_stdout(
+    stdout: ChildStdout,
+    alive: Arc<AtomicBool>,
+    generations: Arc<AtomicU64>,
+    generation: u64,
+    registry: Arc<Mutex<SlotRegistry>>,
+) {
+    let reader = BufReader::new(stdout);
+    for line in reader.lines() {
+        let Ok(line) = line else { break };
+        let Ok(event) = serde_json::from_str::<HostEvent>(&line) else {
+            continue;
+        };
+        match event {
+            HostEvent::Loaded { slot, name } => {
+                if slot < MAX_SLOTS {
+                    let mut registry = registry.lock();
+                    registry.error = None;
+                    match registry.slots[slot].as_mut() {
+                        Some(state) => {
+                            // Some plugins do not implement GetProductName.
+                            if !name.trim().is_empty() {
+                                state.name = name;
+                            }
+                            state.loading = false;
+                        }
+                        None => {
+                            registry.slots[slot] = Some(SlotState {
+                                path: String::new(),
+                                name,
+                                loading: false,
+                            })
+                        }
+                    }
+                }
+            }
+            HostEvent::Removed { slot } => {
+                if slot < MAX_SLOTS {
+                    registry.lock().slots[slot] = None;
+                }
+            }
+            HostEvent::LoadError { slot, message } => {
+                eprintln!("[vst] slot {slot} failed to load: {message}");
+                let mut registry = registry.lock();
+                if slot < MAX_SLOTS {
+                    registry.slots[slot] = None;
+                }
+                registry.error = Some(format!("slot {slot}: {message}"));
+            }
+            HostEvent::EditorOpened { slot } => {
+                if slot < MAX_SLOTS {
+                    let mut registry = registry.lock();
+                    if let Some(open) = registry.editors_open.get_mut(slot) {
+                        *open = true;
+                    }
+                    registry.error = None;
+                }
+            }
+            HostEvent::EditorClosed { slot } => {
+                if slot < MAX_SLOTS {
+                    let mut registry = registry.lock();
+                    if let Some(open) = registry.editors_open.get_mut(slot) {
+                        *open = false;
+                    }
+                }
+            }
+            HostEvent::EditorError { slot, message } => {
+                eprintln!("[vst] slot {slot} editor: {message}");
+                let mut registry = registry.lock();
+                if let Some(open) = registry.editors_open.get_mut(slot) {
+                    *open = false;
+                }
+                registry.error = Some(format!("slot {slot} editor: {message}"));
+            }
+            HostEvent::Error { message } => {
+                eprintln!("[vst] host error: {message}");
+                registry.lock().error = Some(message);
+            }
+            HostEvent::Ready => {}
+        }
+    }
+    // EOF: this host process exited. Only clear the flag if it belongs to the
+    // current generation - a respawn may already have succeeded.
+    if generations.load(Ordering::SeqCst) == generation {
+        alive.store(false, Ordering::Release);
+        let mut registry = registry.lock();
+        for open in registry.editors_open.iter_mut() {
+            *open = false;
+        }
+    }
+}
+
+/// Assigns a process to a Job Object with `KILL_ON_JOB_CLOSE`, so the OS
+/// terminates it when this process exits (even on a hard kill).
+fn kill_child_on_exit(pid: u32) {
+    unsafe {
+        let Ok(job) = CreateJobObjectW(None, PCWSTR::null()) else {
+            return;
+        };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let _ = SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        );
+        if let Ok(process) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid) {
+            let _ = AssignProcessToJobObject(job, process);
+            let _ = CloseHandle(process);
+        }
+        // Note: the job handle is deliberately never closed. `HANDLE` is a plain
+        // pointer, so it simply stays open until the process exits - which is
+        // exactly when KILL_ON_JOB_CLOSE has to fire to terminate the child.
+    }
+}
+
+/// Progress reported while scanning a folder for plugins.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanProgress {
+    /// 1-based index of the file that was just examined.
+    pub index: usize,
+    pub total: usize,
+    pub name: String,
+    pub path: String,
+    pub found: bool,
+    /// True for the last event of a scan.
+    pub done: bool,
+}
+
+/// Recursively scans a folder for VST2 plugins (`.dll` files exporting
+/// `VSTPluginMain`).
+pub fn scan_vst_folder(folder: &str) -> Vec<VstPluginInfo> {
+    scan_vst_folder_with_progress(folder, |_| {})
+}
+
+/// Same as [`scan_vst_folder`], reporting progress after every candidate so the
+/// UI can show what is being examined right now.
+pub fn scan_vst_folder_with_progress(
+    folder: &str,
+    mut progress: impl FnMut(ScanProgress),
+) -> Vec<VstPluginInfo> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    collect_dlls(std::path::Path::new(folder), 0, &mut candidates);
+    candidates.sort_by_key(|path| path.to_string_lossy().to_lowercase());
+
+    let total = candidates.len();
+    let mut results = Vec::new();
+    for (index, path) in candidates.iter().enumerate() {
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let found = pe::exports_vst2_entry_point(path);
+        let path_string = path.to_string_lossy().into_owned();
+        if found {
+            results.push(VstPluginInfo {
+                name: name.clone(),
+                path: path_string.clone(),
+            });
+        }
+        progress(ScanProgress {
+            index: index + 1,
+            total,
+            name,
+            path: path_string,
+            found,
+            done: index + 1 == total,
+        });
+    }
+
+    if total == 0 {
+        // Nothing to examine, but the UI still has to leave its scanning state.
+        progress(ScanProgress {
+            index: 0,
+            total: 0,
+            name: String::new(),
+            path: String::new(),
+            found: false,
+            done: true,
+        });
+    }
+
+    results.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    results
+}
+
+fn collect_dlls(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_dlls(&path, depth + 1, out);
+        } else if is_dll(&path) && !is_helper_dll(&path) {
+            out.push(path);
+        }
+    }
+}
+
+fn is_dll(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("dll"))
+        .unwrap_or(false)
+}
+
+/// Skips DLLs that live next to plugins but are never plugins themselves.
+fn is_helper_dll(path: &std::path::Path) -> bool {
+    const SKIP: [&str; 8] = [
+        "unins", "vcredist", "msvcp", "libcurl", "libcrypto", "libssl", "ffmpeg", "d3d",
+    ];
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    SKIP.iter().any(|needle| stem.contains(needle))
+}
