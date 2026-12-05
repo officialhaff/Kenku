@@ -55,15 +55,52 @@ pub struct SharedHeader {
     pub output_dropped: AtomicU64,
 }
 
+/// Version of the app <-> host wire protocol.
+///
+/// The helper binary is part of this package but is built separately (`cargo run`
+/// only builds `kenku`), so an outdated `kenku-vst-host.exe` is a real risk: it
+/// would ignore commands it does not know and send events the app cannot parse.
+/// The host reports this number on startup and the app refuses to use a helper
+/// that speaks a different one.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// Identifies the saved settings of one plugin instance.
+///
+/// The same .dll loaded into two slots keeps two independent sets of parameters,
+/// so a snapshot is keyed by the path **and** the slot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlotStateRef {
+    pub path: String,
+    pub slot: usize,
+}
+
 /// Commands sent from the main app to the host process (one JSON line each).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum HostCommand {
-    Load { slot: usize, path: String },
-    Remove { slot: usize },
+    Load {
+        slot: usize,
+        path: String,
+        /// Echoed back in the reply so a late event cannot overwrite the state of
+        /// a newer operation on the same slot.
+        revision: u64,
+        /// Where the parameters come from. `None` means "the snapshot saved for
+        /// this (path, slot)"; a move points it at the source slot so the
+        /// settings travel with the plugin.
+        #[serde(default)]
+        state_from: Option<SlotStateRef>,
+    },
+    Remove {
+        slot: usize,
+        revision: u64,
+    },
     OpenEditor { slot: usize },
     CloseEditor { slot: usize },
     SetParam { slot: usize, index: i32, value: f32 },
+    /// Writes the parameter values of the slot's plugin to disk, so they can be
+    /// restored when the plugin is instantiated again (moving a plugin to another
+    /// slot re-creates the instance).
+    SaveState { slot: usize },
     Quit,
 }
 
@@ -71,10 +108,30 @@ pub enum HostCommand {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum HostEvent {
-    Ready,
-    Loaded { slot: usize, name: String },
-    LoadError { slot: usize, message: String },
-    Removed { slot: usize },
+    /// Sent once on startup; the app checks `protocol` against its own constant.
+    /// 0 means the helper predates the field (it is outdated).
+    Ready {
+        #[serde(default)]
+        protocol: u32,
+    },
+    Loaded {
+        slot: usize,
+        name: String,
+        /// 0 when an older helper does not know about revisions.
+        #[serde(default)]
+        revision: u64,
+    },
+    LoadError {
+        slot: usize,
+        message: String,
+        #[serde(default)]
+        revision: u64,
+    },
+    Removed {
+        slot: usize,
+        #[serde(default)]
+        revision: u64,
+    },
     EditorOpened { slot: usize },
     EditorClosed { slot: usize },
     EditorError { slot: usize, message: String },
@@ -463,3 +520,115 @@ mod tests {
         assert_eq!(shared.output_pending_frames(2), 0);
     }
 }
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+
+    /// The app and the helper are separate binaries, so whatever these enums look
+    /// like has to survive the JSON trip - otherwise one side silently rejects the
+    /// other ("invalid command" in the host, a slot stuck on "loading…" in the UI).
+    #[test]
+    fn every_command_round_trips_through_json() {
+        let commands = [
+            HostCommand::Load {
+                slot: 3,
+                path: "C:\\VST\\x.dll".to_string(),
+                revision: 7,
+                state_from: None,
+            },
+            HostCommand::Load {
+                slot: 3,
+                path: "C:\\VST\\x.dll".to_string(),
+                revision: 8,
+                state_from: Some(SlotStateRef {
+                    path: "C:\\VST\\y.dll".to_string(),
+                    slot: 1,
+                }),
+            },
+            HostCommand::Remove {
+                slot: 1,
+                revision: 9,
+            },
+            HostCommand::OpenEditor { slot: 0 },
+            HostCommand::CloseEditor { slot: 0 },
+            HostCommand::SetParam {
+                slot: 2,
+                index: 4,
+                value: 0.5,
+            },
+            HostCommand::SaveState { slot: 5 },
+            HostCommand::Quit,
+        ];
+
+        for command in commands {
+            let json = serde_json::to_string(&command).expect("serialise a command");
+            let back: HostCommand =
+                serde_json::from_str(&json).unwrap_or_else(|err| panic!("{json}: {err}"));
+            assert_eq!(format!("{command:?}"), format!("{back:?}"));
+        }
+    }
+
+    #[test]
+    fn every_event_round_trips_through_json() {
+        let events = [
+            HostEvent::Ready {
+                protocol: PROTOCOL_VERSION,
+            },
+            HostEvent::Loaded {
+                slot: 1,
+                name: "X".to_string(),
+                revision: 3,
+            },
+            HostEvent::LoadError {
+                slot: 1,
+                message: "boom".to_string(),
+                revision: 4,
+            },
+            HostEvent::Removed {
+                slot: 1,
+                revision: 5,
+            },
+            HostEvent::EditorOpened { slot: 1 },
+            HostEvent::EditorClosed { slot: 1 },
+            HostEvent::EditorError {
+                slot: 1,
+                message: "boom".to_string(),
+            },
+            HostEvent::Error {
+                message: "boom".to_string(),
+            },
+        ];
+
+        for event in events {
+            let json = serde_json::to_string(&event).expect("serialise an event");
+            let back: HostEvent =
+                serde_json::from_str(&json).unwrap_or_else(|err| panic!("{json}: {err}"));
+            assert_eq!(format!("{event:?}"), format!("{back:?}"));
+        }
+    }
+
+    /// A helper built before `revision` existed must not hang the rack.
+    #[test]
+    fn a_legacy_event_without_a_revision_still_parses() {
+        let event: HostEvent = serde_json::from_str(r#"{"event":"loaded","slot":0,"name":"X"}"#)
+            .expect("a legacy event must still parse");
+        match event {
+            HostEvent::Loaded { revision, .. } => assert_eq!(revision, 0),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    /// A helper that predates the protocol field must still be recognised as
+    /// outdated instead of being silently ignored.
+    #[test]
+    fn a_legacy_ready_event_reports_protocol_zero() {
+        let event: HostEvent =
+            serde_json::from_str(r#"{"event":"ready"}"#).expect("a legacy ready must parse");
+        match event {
+            HostEvent::Ready { protocol } => assert_eq!(protocol, 0),
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+}
+

@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use parking_lot::Mutex;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use tauri::Manager;
 
 use audio::AudioEngine;
 
@@ -126,6 +127,7 @@ pub fn run() {
             audio::set_monitor,
             audio::load_vst,
             audio::remove_vst,
+            audio::move_vst,
             audio::open_vst_editor,
             audio::close_vst_editor,
             audio::vst_status,
@@ -134,6 +136,16 @@ pub fn run() {
             audio::scan_vst_folder,
             system_stats,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building the tauri application")
+        .run(|handle, event| {
+            // The VST host owns the plugin instances (and their settings), and it
+            // is a child process: give it a chance to write everything to disk
+            // before the app goes away.
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(engine) = handle.try_state::<AudioEngine>() {
+                    engine.shutdown_vst_host();
+                }
+            }
+        });
 }

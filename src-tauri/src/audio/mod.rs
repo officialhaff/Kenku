@@ -6,6 +6,7 @@ pub mod host;
 pub mod pe;
 pub mod rt;
 pub mod shared;
+pub mod vst_state;
 
 use tauri::State;
 
@@ -76,6 +77,17 @@ pub fn load_vst(state: State<'_, AudioEngine>, slot: usize, path: String) -> Res
 #[tauri::command]
 pub fn remove_vst(state: State<'_, AudioEngine>, slot: usize) -> Result<(), String> {
     state.remove_vst(slot)
+}
+
+/// Moves the plugin of one slot into another (drag and drop); an occupied
+/// destination swaps places with the source.
+#[tauri::command]
+pub fn move_vst(
+    state: State<'_, AudioEngine>,
+    from: usize,
+    to: usize,
+) -> Result<(), String> {
+    state.move_vst(from, to)
 }
 
 /// Opens the plugin's native editor window.

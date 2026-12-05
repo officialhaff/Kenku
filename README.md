@@ -66,6 +66,22 @@ glitches that the previous version had:
     monitor stream keeps running and simply receives silence while it is off, so
     the virtual output is untouched and the toggle costs no latency. The choice
     survives restarts and is stored in the webview's local storage.
+12. **Dragging uses pointer events, not HTML5 drag and drop.** On Windows Tauri
+    replaces the WebView2 drag-drop handler (it is what reports OS file drops),
+    and that stops `dragstart`/`drop` from firing inside the page. The window is
+    created with `dragDropEnabled: false`, and the rack implements the gesture
+    itself with `pointerdown`/`pointermove`/`pointerup` plus a ghost that follows
+    the cursor - which also makes the behaviour testable outside the webview.
+13. **Plugin settings live next to the app data, per plugin and slot.** A moved
+    plugin has to be instantiated again (VST2 hosting has no in-place move), so the
+    host writes all parameter values - the VST2 parameter API, one normalized `f32`
+    each - to `%LOCALAPPDATA%\kenku\vst-state\<hash of the dll path>-<slot>.params`
+    before it destroys the instance and re-applies them right after the new one is
+    created. Because the slot is part of the key, the same .dll can live in two
+    slots with different settings; a move passes a `SlotStateRef` (path + slot) with
+    the `Load` command so the snapshot follows the plugin. The same files restore
+    the rack after a host crash, and everything is flushed on exit
+    (`RunEvent::Exit` -> `HostManager::shutdown`).
 
 ## Sending the processed voice to Discord / OBS
 
@@ -105,8 +121,28 @@ the plugin chain is reloaded from the saved paths.
 | `src-tauri/src/audio/pe.rs` | PE export reader used by the plugin scanner |
 | `src-tauri/src/audio/rt.rs` | Windows real-time scheduling helpers |
 | `src-tauri/src/audio/shared.rs` | shared-memory ring buffers exchanged with the host |
+| `src-tauri/src/audio/vst_state.rs` | plugin parameter snapshots on disk (settings survive a move) |
 | `src-tauri/src/bin/vst_host.rs` | the VST2 host process (fixed-block processing, plugin editors) |
 | `src/` | vanilla HTML/CSS/JS UI |
+
+## The window
+
+* One sticky bar holds the transport (`Start` / `Stop`), the pipeline status and
+  the device refresh, so the controls stay reachable while a card scrolls away.
+* **Audio routing** - microphone, monitor with the *Hear myself* switch, the
+  virtual output for Discord/OBS, and the buffer size.
+* **Voice** - pitch shift and noise reduction, each with its own switch and a
+  live value.
+* **VST plugins** - the rack. Drag a slot onto another one to move or swap the
+  plugin (the row follows the cursor), or focus the slot and press `Alt`+`↑`/`↓`;
+  the picker filters as you type and closes on `Esc`. The plugin keeps its
+  settings: its parameters are written to `%LOCALAPPDATA%\kenku\vst-state` before
+  the instance is re-created and applied again afterwards. Snapshots are kept per
+  plugin **and slot**, so the same .dll in two slots holds two independent sets of
+  settings, and a move copies the snapshot from the source slot to the target one
+  (the same files bring the rack back after a host crash or an app restart).
+* The right column carries live latency, xrun, rate and sink statistics, the
+  cable level and the CPU/RAM of both processes.
 
 ## Running it (and picking an optimization level)
 
@@ -126,6 +162,11 @@ Notes:
 * Plain `npm run tauri dev` still works but does **not** rebuild
   `kenku-vst-host`. If the helper binary is missing, the VST panel says so and
   the audio runs in bypass mode; `npm run build:host` fixes it once.
+* The app and the helper talk over a versioned wire protocol
+  (`shared::PROTOCOL_VERSION`). Rebuild **both** binaries after pulling changes
+  (`npm run dev`, `npm run build:host`, or `cargo build --bins`) - an outdated
+  helper is detected on startup and the VST panel says exactly that instead of
+  silently refusing commands.
 * `npm run dev:fast` / `npm run dev:release` start the binary directly instead of
   going through `tauri dev`. The frontend is embedded at compile time, so the app
   behaves exactly like the shipped one - restart it to pick up UI changes.

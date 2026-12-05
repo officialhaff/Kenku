@@ -37,6 +37,7 @@ use windows::Win32::System::Threading::{OpenEventW, WaitForSingleObject, EVENT_A
 
 use kenku_lib::audio::rt;
 use kenku_lib::audio::shared::*;
+use kenku_lib::audio::vst_state;
 
 /// Maximum number of audio channels supported by the host.
 const MAX_CHANNELS: usize = 8;
@@ -86,15 +87,30 @@ enum CtrlMsg {
     Add { slot: usize, runtime: SlotRuntime },
     Remove { slot: usize },
     SetParam { slot: usize, index: i32, value: f32 },
+    /// Reads every parameter of a slot so it can be written to disk. The values
+    /// live behind the audio thread, which is the only owner of the instance.
+    Dump {
+        slot: usize,
+        reply: mpsc::Sender<Option<Vec<f32>>>,
+    },
 }
 
 /// Messages handled on the GUI thread (everything that touches the plugin
 /// outside of `process`).
 enum GuiMsg {
-    Load { slot: usize, path: String },
-    Remove { slot: usize },
+    Load {
+        slot: usize,
+        path: String,
+        revision: u64,
+        /// Restore the parameters saved for this pair instead of the target slot
+        /// (a move points it at the source slot).
+        state_from: Option<SlotStateRef>,
+    },
+    Remove { slot: usize, revision: u64 },
     OpenEditor { slot: usize },
     CloseEditor { slot: usize },
+    /// Persist the parameters of a slot's plugin before it is replaced.
+    SaveState { slot: usize },
     /// A plugin that was removed from the audio chain; destroying it must happen
     /// on the thread that created it.
     Reap(SlotRuntime),
@@ -104,6 +120,8 @@ enum GuiMsg {
 /// GUI-side state of a slot.
 struct GuiSlot {
     name: String,
+    /// Where the plugin came from; the settings file is keyed by this path.
+    path: String,
     editor: Option<EditorWrapper>,
     window: isize,
 }
@@ -112,6 +130,7 @@ impl Default for GuiSlot {
     fn default() -> Self {
         Self {
             name: String::new(),
+            path: String::new(),
             editor: None,
             window: 0,
         }
@@ -286,6 +305,18 @@ fn audio_loop(
                             .set_parameter(index, value);
                     }
                 }
+                CtrlMsg::Dump { slot, reply } => {
+                    // One-shot, user-initiated (moving/removing a plugin), so the
+                    // small allocation here is acceptable even on this thread.
+                    let values = chain[slot].as_mut().map(|runtime| {
+                        let count = runtime.plugin.get_info().parameters.max(0);
+                        let params = runtime.plugin.get_parameter_object();
+                        (0..count)
+                            .map(|index| params.get_parameter(index))
+                            .collect::<Vec<f32>>()
+                    });
+                    let _ = reply.send(values);
+                }
             }
         }
 
@@ -346,17 +377,42 @@ fn gui_thread(
         while let Ok(msg) = gui_rx.try_recv() {
             worked = true;
             match msg {
-                GuiMsg::Load { slot, path } => load_plugin(slot, &path, &shared, &ctrl_tx, &host, &mut slots),
-                GuiMsg::Remove { slot } => {
+                GuiMsg::Load {
+                    slot,
+                    path,
+                    revision,
+                    state_from,
+                } => load_plugin(
+                    slot,
+                    &path,
+                    revision,
+                    state_from.as_ref(),
+                    &shared,
+                    &ctrl_tx,
+                    &host,
+                    &mut slots,
+                ),
+                GuiMsg::Remove { slot, revision } => {
+                    // Keep the settings: loading the same plugin again restores them.
+                    save_slot_state(slot, &slots[slot].path, &ctrl_tx);
                     close_editor(slot, &mut slots);
                     let _ = ctrl_tx.send(CtrlMsg::Remove { slot });
                     slots[slot] = GuiSlot::default();
-                    send_event(&HostEvent::Removed { slot });
+                    send_event(&HostEvent::Removed { slot, revision });
+                }
+                GuiMsg::SaveState { slot } => {
+                    save_slot_state(slot, &slots[slot].path, &ctrl_tx);
                 }
                 GuiMsg::OpenEditor { slot } => open_editor(slot, &mut slots),
                 GuiMsg::CloseEditor { slot } => close_editor(slot, &mut slots),
                 GuiMsg::Reap(runtime) => drop(runtime),
-                GuiMsg::Quit => return,
+                GuiMsg::Quit => {
+                    // Last chance to remember what the plugins were set to.
+                    for slot in 0..MAX_SLOTS {
+                        save_slot_state(slot, &slots[slot].path, &ctrl_tx);
+                    }
+                    return;
+                }
             }
         }
 
@@ -393,11 +449,16 @@ fn gui_thread(
 fn load_plugin(
     slot: usize,
     path: &str,
+    revision: u64,
+    state_from: Option<&SlotStateRef>,
     shared: &Shared,
     ctrl_tx: &mpsc::Sender<CtrlMsg>,
     host: &Arc<Mutex<SampleHost>>,
     slots: &mut [GuiSlot],
 ) {
+    // Whatever is in this slot now is about to be replaced: keep its settings.
+    save_slot_state(slot, &slots[slot].path, ctrl_tx);
+
     close_editor(slot, slots);
     slots[slot] = GuiSlot::default();
 
@@ -407,6 +468,7 @@ fn load_plugin(
             send_event(&HostEvent::LoadError {
                 slot,
                 message: format!("{err}"),
+                revision,
             });
             return;
         }
@@ -417,12 +479,20 @@ fn load_plugin(
             send_event(&HostEvent::LoadError {
                 slot,
                 message: format!("{err}"),
+                revision,
             });
             return;
         }
     };
     let info = instance.get_info();
     instance.init();
+    // A fresh instance starts with its defaults; put the saved values back so a
+    // plugin that was moved to another slot keeps sounding the same. The snapshot
+    // lives under (path, slot), so a move passes the source slot explicitly.
+    let state_ref = state_from
+        .map(|source| (source.path.as_str(), source.slot))
+        .unwrap_or((path, slot));
+    restore_slot_params(&mut instance, state_ref.0, state_ref.1);
 
     let block = (shared.block_size() as usize).max(64);
     let (editor, runtime) = SlotRuntime::prepare(instance, shared.sample_rate(), block);
@@ -431,16 +501,67 @@ fn load_plugin(
         send_event(&HostEvent::LoadError {
             slot,
             message: "audio thread is not running".to_string(),
+            revision,
         });
         return;
     }
 
     slots[slot].name = info.name.clone();
+    slots[slot].path = path.to_string();
     slots[slot].editor = editor.map(EditorWrapper);
     send_event(&HostEvent::Loaded {
         slot,
         name: info.name,
+        revision,
     });
+}
+
+/// Writes the current parameter values of a slot to the plugin's state file.
+///
+/// Runs on the GUI thread: the instance itself belongs to the audio thread, so
+/// the values are read back through the control channel (one-shot, a couple of
+/// microseconds of work on the audio thread).
+fn save_slot_state(slot: usize, plugin_path: &str, ctrl_tx: &mpsc::Sender<CtrlMsg>) {
+    if plugin_path.is_empty() {
+        return;
+    }
+    let (reply, rx) = mpsc::channel();
+    if ctrl_tx.send(CtrlMsg::Dump { slot, reply }).is_err() {
+        return;
+    }
+    let values = match rx.recv_timeout(Duration::from_secs(2)) {
+        Ok(Some(values)) if !values.is_empty() => values,
+        Ok(_) => return, // nothing loaded (yet) or the plugin has no parameters
+        Err(_) => {
+            eprintln!("[vst] slot {slot}: parameter dump timed out");
+            return;
+        }
+    };
+    match vst_state::save(plugin_path, slot, &values) {
+        Ok(file) => eprintln!(
+            "[vst] slot {slot}: saved {} parameters -> {}",
+            values.len(),
+            file.display()
+        ),
+        Err(err) => eprintln!("[vst] slot {slot}: could not save the settings: {err}"),
+    }
+}
+
+/// Applies previously saved values to a freshly created instance.
+fn restore_slot_params(instance: &mut PluginInstance, plugin_path: &str, slot: usize) {
+    let Some(values) = vst_state::load(plugin_path, slot) else {
+        return;
+    };
+    let count = instance.get_info().parameters.max(0) as usize;
+    let applied = values.len().min(count);
+    if applied == 0 {
+        return;
+    }
+    let params = instance.get_parameter_object();
+    for index in 0..applied {
+        params.set_parameter(index as i32, values[index]);
+    }
+    eprintln!("[vst] restored {applied} parameters for {plugin_path} (slot {slot})");
 }
 
 fn open_editor(slot: usize, slots: &mut [GuiSlot]) {
@@ -522,7 +643,9 @@ fn main() {
 
     let shared = Arc::new(open_shared());
     shared.set_host_ready(true);
-    send_event(&HostEvent::Ready);
+    send_event(&HostEvent::Ready {
+        protocol: PROTOCOL_VERSION,
+    });
 
     let block_size = Arc::new(AtomicU32::new(shared.block_size().max(64)));
     let host = Arc::new(Mutex::new(SampleHost {
@@ -538,12 +661,12 @@ fn main() {
         let gui_tx = gui_tx.clone();
         thread::spawn(move || audio_loop(shared, ctrl_rx, block_size, gui_tx));
     }
-    {
+    let gui_handle = {
         let shared = Arc::clone(&shared);
         let host = Arc::clone(&host);
         let ctrl_tx = ctrl_tx.clone();
-        thread::spawn(move || gui_thread(shared, gui_rx, ctrl_tx, host));
-    }
+        thread::spawn(move || gui_thread(shared, gui_rx, ctrl_tx, host))
+    };
 
     // Control thread: parse commands and hand everything to the GUI thread, which
     // owns the plugins.
@@ -562,19 +685,30 @@ fn main() {
         };
 
         match cmd {
-            HostCommand::Load { slot, path } => {
+            HostCommand::Load {
+                slot,
+                path,
+                revision,
+                state_from,
+            } => {
                 if slot >= MAX_SLOTS {
                     send_event(&HostEvent::LoadError {
                         slot,
                         message: "slot out of range".to_string(),
+                        revision,
                     });
                 } else {
-                    let _ = gui_tx.send(GuiMsg::Load { slot, path });
+                    let _ = gui_tx.send(GuiMsg::Load {
+                        slot,
+                        path,
+                        revision,
+                        state_from,
+                    });
                 }
             }
-            HostCommand::Remove { slot } => {
+            HostCommand::Remove { slot, revision } => {
                 if slot < MAX_SLOTS {
-                    let _ = gui_tx.send(GuiMsg::Remove { slot });
+                    let _ = gui_tx.send(GuiMsg::Remove { slot, revision });
                 }
             }
             HostCommand::OpenEditor { slot } => {
@@ -595,8 +729,16 @@ fn main() {
             HostCommand::SetParam { slot, index, value } => {
                 let _ = ctrl_tx.send(CtrlMsg::SetParam { slot, index, value });
             }
+            HostCommand::SaveState { slot } => {
+                if slot < MAX_SLOTS {
+                    let _ = gui_tx.send(GuiMsg::SaveState { slot });
+                }
+            }
             HostCommand::Quit => {
                 let _ = gui_tx.send(GuiMsg::Quit);
+                // Wait for the GUI thread: it writes the plugin settings before it
+                // returns, and the process ends right after this loop.
+                let _ = gui_handle.join();
                 break;
             }
         }

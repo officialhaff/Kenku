@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kenku_lib::audio::host::HostManager;
+use kenku_lib::audio::vst_state;
 
 fn host_binary() -> Option<PathBuf> {
     let name = if cfg!(windows) {
@@ -148,4 +149,106 @@ fn real_plugin_processes_audio_without_artefacts() {
         (0, 0),
         "rings dropped samples while a plugin was loaded"
     );
+
+    // --- Moving a plugin between slots (drag and drop in the UI) -------------
+    // The chain order is the slot order, so a move reloads both slots.
+    let wait_for_slot = |slot: usize, occupied: bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let status = manager.status();
+            let entry = &status.slots[slot];
+            if !entry.loading && entry.name.is_some() == occupied {
+                return entry.clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "slot {slot} never settled (occupied = {occupied})"
+            );
+            assert!(io.is_alive(), "host died while moving the plugin");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let name = manager.status().slots[0].name.clone();
+    manager.move_slot(0, 3).expect("move accepted");
+    let moved = wait_for_slot(3, true);
+    wait_for_slot(0, false);
+    assert_eq!(moved.name, name, "the same plugin ended up in the new slot");
+    eprintln!("moved: {:?} -> slot 3: {:?}", name, moved.name);
+
+    // And back, so a swap-free move works in both directions.
+    manager.move_slot(3, 0).expect("move back accepted");
+    wait_for_slot(0, true);
+    wait_for_slot(3, false);
+
+    // --- Settings follow the plugin ------------------------------------------
+    // The host has to create a new instance for the new slot, so the values are
+    // written to %LOCALAPPDATA%\kenku\vst-state before the move and applied again
+    // afterwards. Snapshots are keyed by (plugin, slot).
+    const PARAM: i32 = 0;
+    const VALUE: f32 = 0.42;
+    manager.set_param(0, PARAM, VALUE).expect("parameter set");
+    thread::sleep(Duration::from_millis(200)); // SetParam is asynchronous
+
+    manager.move_slot(0, 5).expect("move with state accepted");
+    wait_for_slot(5, true);
+    wait_for_slot(0, false);
+
+    // Dump what the *new* instance holds; if the restore worked this writes the
+    // same value back over the saved file.
+    manager.save_state(5).expect("state dump requested");
+    thread::sleep(Duration::from_millis(300));
+    let moved = vst_state::load(&plugin, 5).expect("the host wrote a settings file");
+    eprintln!(
+        "slot 5: {} parameters, #{} = {} (expected ~{})",
+        moved.len(),
+        PARAM,
+        moved.get(PARAM as usize).copied().unwrap_or(f32::NAN),
+        VALUE
+    );
+    assert!(!moved.is_empty(), "no parameters were remembered");
+    assert!(
+        (moved[PARAM as usize] - VALUE).abs() < 0.02,
+        "the plugin lost its settings when it moved: got {}, expected {VALUE}",
+        moved[PARAM as usize]
+    );
+
+    // --- The same .dll in two slots keeps two sets of settings ---------------
+    // Give slot 5 a different value, then load the same plugin into slot 0: it has
+    // to come back with the value it had during its earlier stay in slot 0.
+    manager.set_param(5, PARAM, 0.11).expect("second value");
+    thread::sleep(Duration::from_millis(200));
+    manager.save_state(5).expect("dump slot 5");
+
+    manager.load(0, &plugin).expect("load the same plugin into slot 0");
+    wait_for_slot(0, true);
+    manager.save_state(0).expect("dump slot 0");
+    thread::sleep(Duration::from_millis(300));
+
+    let slot0 = vst_state::load(&plugin, 0).expect("slot 0 snapshot");
+    let slot5 = vst_state::load(&plugin, 5).expect("slot 5 snapshot");
+    eprintln!("slot 0: {slot0:?}");
+    eprintln!("slot 5: {slot5:?}");
+    assert!(
+        (slot0[PARAM as usize] - VALUE).abs() < 0.02,
+        "slot 0 must keep its own value, got {}",
+        slot0[PARAM as usize]
+    );
+    assert!(
+        (slot5[PARAM as usize] - 0.11).abs() < 0.02,
+        "slot 5 must keep its own value, got {}",
+        slot5[PARAM as usize]
+    );
+
+    // Moving *out of* an empty slot has to be rejected by the manager.
+    let err = manager.move_slot(3, 4).unwrap_err();
+    assert!(
+        err.contains("no plugin"),
+        "unexpected error for an empty source: {err}"
+    );
+
+    // Leave the machine as we found it.
+    vst_state::forget(&plugin, 0);
+    vst_state::forget(&plugin, 3);
+    vst_state::forget(&plugin, 5);
 }

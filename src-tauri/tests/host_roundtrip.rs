@@ -97,4 +97,16 @@ fn host_is_a_bit_exact_passthrough_without_plugins() {
 
     let (dropped_in, dropped_out) = io.dropped_samples();
     assert_eq!((dropped_in, dropped_out), (0, 0), "rings lost samples");
+
+    // A graceful shutdown has to be quick: the host flushes the plugin settings on
+    // `Quit`, so the manager waits for the process instead of killing it.
+    let started = Instant::now();
+    manager.shutdown();
+    let elapsed = started.elapsed();
+    eprintln!("graceful shutdown took {elapsed:?}");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "shutdown took {elapsed:?}; the host was killed instead of exiting cleanly"
+    );
+    assert!(!manager.alive(), "the host should be gone after shutdown");
 }

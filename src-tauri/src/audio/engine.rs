@@ -478,6 +478,9 @@ impl AudioEngine {
     }
 
     pub fn stop(&self) -> Result<(), String> {
+        // Stopping is a natural checkpoint: keep the plugin settings on disk so
+        // the rack comes back the way it was.
+        self.vst.save_all();
         let mut inner = self.inner.lock();
         teardown(&mut inner);
         Ok(())
@@ -518,6 +521,21 @@ impl AudioEngine {
 
     pub fn remove_vst(&self, slot: usize) -> Result<(), String> {
         self.vst.remove(slot)
+    }
+
+    /// Moves a plugin to another slot (drag and drop in the plugin rack).
+    pub fn move_vst(&self, from: usize, to: usize) -> Result<(), String> {
+        self.vst.move_slot(from, to)
+    }
+
+    /// Persists the settings of every loaded plugin (called when the app exits).
+    pub fn save_vst_state(&self) {
+        self.vst.save_all();
+    }
+
+    /// Flushes the plugin settings and shuts the host process down.
+    pub fn shutdown_vst_host(&self) {
+        self.vst.shutdown();
     }
 
     pub fn open_vst_editor(&self, slot: usize) -> Result<(), String> {

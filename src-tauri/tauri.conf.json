@@ -11,8 +11,11 @@
     "windows": [
       {
         "title": "kenku",
-        "width": 800,
-        "height": 600
+        "width": 1040,
+        "height": 760,
+        "minWidth": 720,
+        "minHeight": 560,
+        "dragDropEnabled": false
       }
     ],
     "security": {

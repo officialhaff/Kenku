@@ -28,8 +28,10 @@ use windows::Win32::System::Threading::{
     CreateEventW, OpenProcess, SetEvent, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
 };
 
+use std::time::{Duration, Instant};
+
 use crate::audio::pe;
-use crate::audio::shared::{self, HostCommand, HostEvent, Shared, MAX_SLOTS};
+use crate::audio::shared::{self, HostCommand, HostEvent, Shared, SlotStateRef, MAX_SLOTS};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VstSlotInfo {
@@ -62,6 +64,9 @@ struct SlotState {
     path: String,
     name: String,
     loading: bool,
+    /// Monotonic id of the load/remove that produced this state. Events that
+    /// carry an older id are stale and must not touch the slot.
+    revision: u64,
 }
 
 /// Everything the UI needs to know about the plugin slots. One mutex for all of
@@ -186,6 +191,9 @@ pub struct HostManager {
     /// started host as dead.
     generation: Arc<AtomicU64>,
     registry: Arc<Mutex<SlotRegistry>>,
+    /// Source of the per-operation ids carried by `Load`/`Remove` and echoed back
+    /// in the reply, so stale events cannot clobber a newer slot state.
+    revision: AtomicU64,
     host_path: PathBuf,
 }
 
@@ -231,8 +239,14 @@ impl HostManager {
             alive: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
             registry: Arc::new(Mutex::new(SlotRegistry::new())),
+            revision: AtomicU64::new(0),
             host_path: Self::host_path(),
         }
+    }
+
+    /// Id of the next load/remove operation, unique for the whole session.
+    fn next_revision(&self) -> u64 {
+        self.revision.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     fn host_path() -> PathBuf {
@@ -344,7 +358,22 @@ impl HostManager {
                 .collect()
         };
         for (slot, path) in loaded {
-            inner.write(&HostCommand::Load { slot, path })?;
+            // A reload after a crash is a fresh operation: give it a new revision
+            // so the replies line up with the registry.
+            let revision = self.next_revision();
+            {
+                let mut registry = self.registry.lock();
+                if let Some(state) = registry.slots[slot].as_mut() {
+                    state.revision = revision;
+                    state.loading = true;
+                }
+            }
+            inner.write(&HostCommand::Load {
+                slot,
+                path,
+                revision,
+                state_from: None,
+            })?;
         }
         Ok(())
     }
@@ -412,19 +441,31 @@ impl HostManager {
     }
 
     pub fn load(&self, slot: usize, path: &str) -> Result<(), String> {
+        self.load_with_state(slot, path, None)
+    }
+
+    /// Loads a plugin, optionally restoring the parameters saved for *another*
+    /// (path, slot) pair - that is how a move carries the settings along.
+    pub fn load_with_state(
+        &self,
+        slot: usize,
+        path: &str,
+        state_from: Option<SlotStateRef>,
+    ) -> Result<(), String> {
         if slot >= MAX_SLOTS {
             return Err("slot out of range".to_string());
         }
         if !path.to_lowercase().ends_with(".dll") {
             return Err("only VST2 (.dll) plugins are supported".to_string());
         }
-        if std::path::Path::new(path).exists() == false {
+        if !std::path::Path::new(path).exists() {
             return Err(format!("plugin not found: {path}"));
         }
         let stem = std::path::Path::new(path)
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "plugin".to_string());
+        let revision = self.next_revision();
         {
             let mut registry = self.registry.lock();
             registry.error = None;
@@ -432,11 +473,14 @@ impl HostManager {
                 path: path.to_string(),
                 name: stem,
                 loading: true,
+                revision,
             });
         }
         if let Err(err) = self.send(&HostCommand::Load {
             slot,
             path: path.to_string(),
+            revision,
+            state_from,
         }) {
             self.registry.lock().slots[slot] = None;
             return Err(err);
@@ -449,9 +493,142 @@ impl HostManager {
             return Err("slot out of range".to_string());
         }
         self.registry.lock().error = None;
-        let result = self.send(&HostCommand::Remove { slot });
+        // Remember the plugin's settings so loading it again restores them. Best
+        // effort: a dead host fails the `Remove` below anyway.
+        let _ = self.save_state(slot);
+        let revision = self.next_revision();
+        let result = self.send(&HostCommand::Remove { slot, revision });
         self.registry.lock().slots[slot] = None;
         result
+    }
+
+    /// Asks the host to write the slot's plugin parameters to disk.
+    pub fn save_state(&self, slot: usize) -> Result<(), String> {
+        if slot >= MAX_SLOTS {
+            return Err("slot out of range".to_string());
+        }
+        self.send(&HostCommand::SaveState { slot })
+    }
+
+    /// Asks the host to persist the parameters of every occupied slot.
+    pub fn save_all(&self) {
+        let occupied: Vec<usize> = {
+            let registry = self.registry.lock();
+            registry
+                .slots
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, state)| state.as_ref().map(|_| slot))
+                .collect()
+        };
+        for slot in occupied {
+            let _ = self.save_state(slot);
+        }
+    }
+
+    /// Asks the host to write its state and waits for it to exit.
+    ///
+    /// Called when the application is closing: the host owns the plugin instances
+    /// (and their settings), so it has to flush them before the process goes away.
+    pub fn shutdown(&self) {
+        let mut inner = self.inner.lock();
+        if inner.stdin.is_some() {
+            let _ = inner.write(&HostCommand::Quit);
+        }
+        let Some(mut child) = inner.child.take() else {
+            inner.stdin = None;
+            self.alive.store(false, Ordering::Release);
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    // Hanging or already gone: do not keep the app alive for it.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+            }
+        }
+        inner.stdin = None;
+        self.alive.store(false, Ordering::Release);
+    }
+
+    /// Sets one plugin parameter (values are the normalized 0..1 of the VST2 API).
+    pub fn set_param(&self, slot: usize, index: i32, value: f32) -> Result<(), String> {
+        if slot >= MAX_SLOTS {
+            return Err("slot out of range".to_string());
+        }
+        self.send(&HostCommand::SetParam {
+            slot,
+            index,
+            value,
+        })
+    }
+
+    /// Moves the plugin of `from` into `to`, swapping them when `to` is occupied.
+    ///
+    /// Slots are processed in index order, so this is how the UI reorders the
+    /// chain. The host has no chunk save/restore: both plugins are instantiated
+    /// again and start from their defaults, exactly as if they were reloaded by
+    /// hand.
+    pub fn move_slot(&self, from: usize, to: usize) -> Result<(), String> {
+        if from >= MAX_SLOTS || to >= MAX_SLOTS {
+            return Err("slot out of range".to_string());
+        }
+        if from == to {
+            return Ok(());
+        }
+
+        // Copy what we need and drop the guard before touching the host: `load`
+        // and `remove` take the same lock.
+        let (source_path, target_path) = {
+            let registry = self.registry.lock();
+            match registry.slots[from].as_ref() {
+                Some(state) => (
+                    state.path.clone(),
+                    registry.slots[to].as_ref().map(|state| state.path.clone()),
+                ),
+                None => return Err("no plugin in the source slot".to_string()),
+            }
+        };
+
+        // Reloading a slot whose editor is open would leave the window behind.
+        let _ = self.close_editor(from);
+        let _ = self.close_editor(to);
+
+        // The plugin instance is re-created by the load below, so its settings
+        // have to be on disk first; the load then restores them *from the source
+        // slot*, because the snapshot is keyed by (path, slot).
+        self.save_state(from)?;
+
+        self.load_with_state(
+            to,
+            &source_path,
+            Some(SlotStateRef {
+                path: source_path.clone(),
+                slot: from,
+            }),
+        )?;
+        if let Some(target) = target_path {
+            // The displaced plugin takes the source slot, with its own settings.
+            self.load_with_state(
+                from,
+                &target,
+                Some(SlotStateRef {
+                    path: target.clone(),
+                    slot: to,
+                }),
+            )?;
+        } else {
+            self.remove(from)?;
+        }
+        Ok(())
     }
 
     pub fn open_editor(&self, slot: usize) -> Result<(), String> {
@@ -580,37 +757,54 @@ fn read_stdout(
             continue;
         };
         match event {
-            HostEvent::Loaded { slot, name } => {
+            HostEvent::Loaded {
+                slot,
+                name,
+                revision,
+            } => {
                 if slot < MAX_SLOTS {
                     let mut registry = registry.lock();
                     registry.error = None;
-                    match registry.slots[slot].as_mut() {
-                        Some(state) => {
+                    // A late reply for an operation that has been superseded (the
+                    // slot was removed or loaded again) must not touch the slot.
+                    // Revision 0 means the helper predates this field: accept it
+                    // rather than leaving the slot "loading…" forever.
+                    if let Some(state) = registry.slots[slot].as_mut() {
+                        if revision == 0 || state.revision == revision {
                             // Some plugins do not implement GetProductName.
                             if !name.trim().is_empty() {
                                 state.name = name;
                             }
                             state.loading = false;
                         }
-                        None => {
-                            registry.slots[slot] = Some(SlotState {
-                                path: String::new(),
-                                name,
-                                loading: false,
-                            })
-                        }
                     }
                 }
             }
-            HostEvent::Removed { slot } => {
+            HostEvent::Removed { slot, revision } => {
                 if slot < MAX_SLOTS {
-                    registry.lock().slots[slot] = None;
+                    let mut registry = registry.lock();
+                    let stale = registry.slots[slot]
+                        .as_ref()
+                        .map(|state| revision != 0 && state.revision != revision)
+                        .unwrap_or(false);
+                    if !stale {
+                        registry.slots[slot] = None;
+                    }
                 }
             }
-            HostEvent::LoadError { slot, message } => {
+            HostEvent::LoadError {
+                slot,
+                message,
+                revision,
+            } => {
                 eprintln!("[vst] slot {slot} failed to load: {message}");
                 let mut registry = registry.lock();
-                if slot < MAX_SLOTS {
+                if slot < MAX_SLOTS
+                    && registry.slots[slot]
+                        .as_ref()
+                        .map(|state| revision == 0 || state.revision == revision)
+                        .unwrap_or(true)
+                {
                     registry.slots[slot] = None;
                 }
                 registry.error = Some(format!("slot {slot}: {message}"));
@@ -644,7 +838,19 @@ fn read_stdout(
                 eprintln!("[vst] host error: {message}");
                 registry.lock().error = Some(message);
             }
-            HostEvent::Ready => {}
+            HostEvent::Ready { protocol } => {
+                if protocol != shared::PROTOCOL_VERSION {
+                    // The helper is built separately (`cargo run` only builds the
+                    // app), so this happens when an old `kenku-vst-host.exe` is
+                    // still lying around. Say so instead of failing silently.
+                    let message = format!(
+                        "helper speaks protocol {protocol}, this app needs {} - rebuild it with `npm run build:host`",
+                        shared::PROTOCOL_VERSION
+                    );
+                    eprintln!("[vst] {message}");
+                    registry.lock().error = Some(message);
+                }
+            }
         }
     }
     // EOF: this host process exited. Only clear the flag if it belongs to the
@@ -787,4 +993,32 @@ fn is_helper_dll(path: &std::path::Path) -> bool {
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     SKIP.iter().any(|needle| stem.contains(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // These never reach the host process, so they run without one: they are the
+    // guard rails of the drag-and-drop reordering.
+
+    #[test]
+    fn moving_a_plugin_to_its_own_slot_is_a_no_op() {
+        let manager = HostManager::new();
+        assert!(manager.move_slot(2, 2).is_ok());
+    }
+
+    #[test]
+    fn moving_from_an_empty_slot_is_rejected() {
+        let manager = HostManager::new();
+        let err = manager.move_slot(0, 1).unwrap_err();
+        assert!(err.contains("no plugin"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn moving_out_of_range_is_rejected() {
+        let manager = HostManager::new();
+        assert!(manager.move_slot(0, MAX_SLOTS).is_err());
+        assert!(manager.move_slot(MAX_SLOTS, 0).is_err());
+    }
 }

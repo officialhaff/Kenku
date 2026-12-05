@@ -33,6 +33,7 @@ const vstScanFill = document.querySelector("#vst-scan-fill");
 const vstScanCurrent = document.querySelector("#vst-scan-current");
 const vstScanCounts = document.querySelector("#vst-scan-counts");
 const vstScanHint = document.querySelector("#vst-scan-hint");
+const vstSearch = document.querySelector("#vst-search");
 const bufferSizeSelect = document.querySelector("#buffer-size");
 const cpuValue = document.querySelector("#cpu-value");
 const ramValue = document.querySelector("#ram-value");
@@ -252,6 +253,8 @@ function applyPitch() {
   pitchValue.textContent = enabled
     ? (semitones > 0 ? "+" : "") + semitones + " st"
     : "off";
+  pitchValue.classList.toggle("off", !enabled);
+  syncSliderFill(pitchSlider);
   queueParam("set_pitch", { semitones });
 }
 
@@ -260,7 +263,18 @@ function applyDenoise() {
   denoiseField.hidden = !enabled;
   const percent = enabled ? Number(denoiseSlider.value) : 0;
   denoiseValue.textContent = enabled ? `${percent}%` : "off";
+  denoiseValue.classList.toggle("off", !enabled);
+  syncSliderFill(denoiseSlider);
   queueParam("set_denoise", { intensity: percent / 100 });
+}
+
+// The track is drawn with a gradient that follows the value (see styles.css).
+function syncSliderFill(slider) {
+  const min = Number(slider.min);
+  const max = Number(slider.max);
+  const value = Number(slider.value);
+  const percent = max > min ? ((value - min) / (max - min)) * 100 : 0;
+  slider.style.setProperty("--fill", `${percent.toFixed(2)}%`);
 }
 
 // Sliders fire hundreds of events per second while dragging. Sending one IPC
@@ -310,6 +324,9 @@ function populateSlotSelect() {
 }
 
 function renderVstSlots(slots, alive, ready, error) {
+  // A drag in progress owns the DOM: rebuilding the rows now would cancel it.
+  if (slotDrag?.active) return;
+
   // Polling every second must not rebuild the DOM (that also destroys button
   // focus/hover); only re-render when something actually changed.
   const signature = JSON.stringify([
@@ -324,16 +341,24 @@ function renderVstSlots(slots, alive, ready, error) {
   vstSlots.innerHTML = "";
   slots.forEach((slot, index) => {
     const row = document.createElement("div");
-    row.className = "vst-slot";
+    row.className = "vst-slot " + (slot.name ? "occupied" : "is-empty");
+    row.dataset.slot = String(index);
 
     const idx = document.createElement("span");
     idx.className = "vst-slot-index";
     idx.textContent = "#" + index;
 
     if (slot.name) {
+      // Drag the whole row; the dots on the left advertise it.
+      const handle = document.createElement("span");
+      handle.className = "drag-handle";
+      handle.title = "Drag onto another slot to move or swap";
+      handle.setAttribute("aria-hidden", "true");
+
       const name = document.createElement("span");
       name.className = "vst-slot-name";
       name.textContent = slot.loading ? `${slot.name} (loading…)` : slot.name;
+      name.title = slot.name;
 
       const openBtn = document.createElement("button");
       openBtn.className = "btn";
@@ -348,15 +373,24 @@ function renderVstSlots(slots, alive, ready, error) {
       }
 
       const removeBtn = document.createElement("button");
-      removeBtn.className = "btn";
+      removeBtn.className = "btn btn-ghost";
       removeBtn.textContent = "×";
       removeBtn.title = "Remove";
       removeBtn.addEventListener("click", () => removeVst(index));
 
       row.appendChild(idx);
+      row.appendChild(handle);
       row.appendChild(name);
       row.appendChild(openBtn);
       row.appendChild(removeBtn);
+
+      row.tabIndex = 0;
+      row.title = "Drag to another slot, or press Alt+↑/↓";
+      row.addEventListener("pointerdown", (event) => onSlotPointerDown(event, index));
+      row.addEventListener("pointermove", onSlotPointerMove);
+      row.addEventListener("pointerup", onSlotPointerUp);
+      row.addEventListener("pointercancel", onSlotPointerCancel);
+      row.addEventListener("keydown", (event) => onSlotKeydown(event, index, slots.length));
     } else {
       const addBtn = document.createElement("button");
       addBtn.className = "btn vst-add-btn";
@@ -380,6 +414,151 @@ function renderVstSlots(slots, alive, ready, error) {
   } else {
     vstText.textContent = ready ? "vst host: running" : "vst host: starting…";
   }
+}
+
+// --- Moving plugins between slots ------------------------------------------
+//
+// This uses pointer events instead of HTML5 drag and drop: on Windows Tauri
+// replaces the WebView2 drag-drop handler (to report OS file drops), and that
+// stops `dragstart`/`drop` from ever firing inside the page. Pointer events are
+// unaffected - and they let the dragged slot follow the cursor.
+//
+// The slot index is the order in which the host runs the plugins, so dragging a
+// plugin to another slot changes the chain; the host re-creates the instance and
+// restores its parameters from disk (see `audio/vst_state.rs`).
+
+/// Movement in pixels before a press turns into a drag.
+const SLOT_DRAG_THRESHOLD = 5;
+
+let slotDrag = null;
+
+function onSlotPointerDown(event, from) {
+  if (event.button !== 0) return;
+  // Open / × must keep working, and a click on them must not start a drag.
+  if (event.target.closest("button")) return;
+
+  const row = event.currentTarget;
+  slotDrag = {
+    from,
+    row,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false,
+    ghost: null,
+    target: null,
+  };
+  // Keep receiving move/up even when the cursor leaves the row.
+  try {
+    row.setPointerCapture?.(event.pointerId);
+  } catch {
+    // Synthetic events (and a few environments) have no capturable pointer.
+  }
+}
+
+function onSlotPointerMove(event) {
+  const drag = slotDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+
+  if (!drag.active) {
+    const moved = Math.hypot(
+      event.clientX - drag.startX,
+      event.clientY - drag.startY,
+    );
+    if (moved < SLOT_DRAG_THRESHOLD) return;
+    beginSlotDrag(drag);
+  }
+
+  event.preventDefault();
+  placeGhost(drag, event.clientX, event.clientY);
+  highlightSlotUnder(drag, event.clientX, event.clientY);
+}
+
+function onSlotPointerUp(event) {
+  const drag = slotDrag;
+  if (!drag || event.pointerId !== drag.pointerId) return;
+  slotDrag = null;
+
+  const wasActive = drag.active;
+  const target = drag.target;
+  finishSlotDrag(drag);
+
+  if (wasActive && target !== null && target !== drag.from) {
+    moveVst(drag.from, target);
+  }
+}
+
+function onSlotPointerCancel() {
+  const drag = slotDrag;
+  slotDrag = null;
+  if (drag) finishSlotDrag(drag);
+}
+
+function beginSlotDrag(drag) {
+  drag.active = true;
+  drag.row.classList.add("is-dragging");
+  document.body.classList.add("slot-dragging");
+
+  const ghost = drag.row.cloneNode(true);
+  ghost.classList.remove("is-dragging", "is-drop-target");
+  ghost.classList.add("slot-ghost");
+  ghost.style.width = `${drag.row.getBoundingClientRect().width}px`;
+  ghost.querySelectorAll("button").forEach((button) => button.remove());
+  document.body.appendChild(ghost);
+  drag.ghost = ghost;
+}
+
+function placeGhost(drag, x, y) {
+  if (!drag.ghost) return;
+  const rect = drag.ghost.getBoundingClientRect();
+  drag.ghost.style.left = `${x - rect.width / 2}px`;
+  drag.ghost.style.top = `${y - rect.height / 2}px`;
+}
+
+function highlightSlotUnder(drag, x, y) {
+  // The ghost has `pointer-events: none`, so this hits the row below it.
+  const element = document.elementFromPoint(x, y);
+  const row = element?.closest(".vst-slot") ?? null;
+  const target = row && vstSlots.contains(row) ? Number(row.dataset.slot) : null;
+  if (target === drag.target) return;
+
+  drag.target = target;
+  vstSlots
+    .querySelectorAll(".is-drop-target")
+    .forEach((node) => node.classList.remove("is-drop-target"));
+  if (target !== null && target !== drag.from) row.classList.add("is-drop-target");
+}
+
+function finishSlotDrag(drag) {
+  drag.active = false;
+  drag.target = null;
+  drag.ghost?.remove();
+  drag.ghost = null;
+  drag.row.classList.remove("is-dragging");
+  document.body.classList.remove("slot-dragging");
+  vstSlots
+    .querySelectorAll(".is-drop-target")
+    .forEach((node) => node.classList.remove("is-drop-target"));
+}
+
+function onSlotKeydown(event, index, total) {
+  if (!event.altKey) return;
+  const delta = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+  if (delta === 0) return;
+  const target = index + delta;
+  if (target < 0 || target >= total) return;
+  event.preventDefault();
+  moveVst(index, target);
+}
+
+async function moveVst(from, to) {
+  try {
+    await invoke("move_vst", { from, to });
+    setStatus("", `Moved plugin from slot ${from} to slot ${to}`);
+  } catch (err) {
+    setStatus("error", `Move failed: ${err}`);
+  }
+  await refreshVstStatus();
 }
 
 let vstStatusInFlight = false;
@@ -446,6 +625,19 @@ function openPicker(slot) {
   currentSlot = slot;
   renderVstModal(scannedPlugins);
   vstModal.classList.remove("hidden");
+  // Typing right away is what people do with a long plugin list.
+  setTimeout(() => vstSearch.focus(), 30);
+}
+
+/// Applies the search box to a plugin list ("cortex comp" matches both words).
+function filterPlugins(plugins) {
+  const query = vstSearch.value.trim().toLowerCase();
+  if (!query) return plugins;
+  const terms = query.split(/\s+/);
+  return plugins.filter((plugin) => {
+    const haystack = `${plugin.name} ${plugin.path}`.toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
 }
 
 let scanning = false;
@@ -567,17 +759,21 @@ function renderVstModal(plugins, options = {}) {
   const alreadyShown = options.liveAppend ? vstModalList.childElementCount : 0;
   vstModalList.innerHTML = "";
 
-  if (!plugins || plugins.length === 0) {
+  const visible = filterPlugins(plugins ?? []);
+  if (visible.length === 0) {
     const empty = document.createElement("div");
     empty.className = "modal-empty";
-    empty.textContent = scanning
-      ? "Searching for VST2 plugins…"
-      : "No plugins scanned yet — use 'Browse folder…'";
+    const filtered = (plugins?.length ?? 0) > 0;
+    empty.textContent = filtered
+      ? "Nothing matches that filter"
+      : scanning
+        ? "Searching for VST2 plugins…"
+        : "No plugins scanned yet — use 'Browse folder…'";
     vstModalList.appendChild(empty);
     return;
   }
 
-  plugins.forEach((plugin, index) => {
+  visible.forEach((plugin, index) => {
     const item = document.createElement("div");
     item.className = "modal-item";
     if (options.liveAppend && index >= alreadyShown) {
@@ -675,6 +871,15 @@ async function refreshStats() {
 vstBrowseBtn.addEventListener("click", browseVst);
 vstModalBrowse.addEventListener("click", browseVst);
 vstModalClose.addEventListener("click", () => vstModal.classList.add("hidden"));
+vstSearch.addEventListener("input", () => {
+  renderVstModal(scanning ? scanState.list : scannedPlugins);
+});
+// Escape closes the picker, like every other dialog.
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !vstModal.classList.contains("hidden")) {
+    vstModal.classList.add("hidden");
+  }
+});
 
 async function init() {
   populateSlotSelect();
