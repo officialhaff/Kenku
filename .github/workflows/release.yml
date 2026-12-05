@@ -1,0 +1,127 @@
+name: Release
+
+# `git tag v0.2.0 && git push origin v0.2.0` publishes the release, or run the
+# workflow by hand and give it a version: the tag is created for the current
+# commit. The tag is the single source of truth - the manifests are stamped with
+# it before the build, so the exe metadata always matches the release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 0.2.0 (the 'v' is optional)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve the version
+        id: version
+        shell: pwsh
+        run: |
+          $raw = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.version }}' } else { '${{ github.ref_name }}' }
+          $version = $raw.Trim().TrimStart('v', 'V')
+          if ($version -notmatch '^\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$') {
+            throw "Invalid version '$raw' - expected something like v0.2.0"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing kenku $version"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # Caches src-tauri/target. The first run compiles ~450 crates; later runs
+      # only rebuild kenku itself.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: windows-release
+
+      - name: Stamp the version into the manifests
+        run: node scripts/set-version.mjs ${{ steps.version.outputs.version }}
+
+      # `tauri-build` validates `bundle.externalBin` while compiling this very
+      # package - and the helper is a binary of that same package, so on a clean
+      # checkout the file has to exist *before* the first `cargo build`. An empty
+      # placeholder satisfies the check and is replaced by the real binary below.
+      - name: Placeholder for bundle.externalBin
+        run: node scripts/stage-host.mjs release --touch
+
+      # `cargo build` builds only the default binary, so the helper has to be
+      # built explicitly.
+      - name: Build kenku-vst-host
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin kenku-vst-host
+
+      - name: Stage the helper binary
+        run: node scripts/stage-host.mjs release
+
+      - name: Build kenku
+        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin kenku
+
+      - name: Assemble kenku-portable
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          New-Item -ItemType Directory -Force kenku-portable | Out-Null
+          Copy-Item src-tauri/target/release/kenku.exe kenku-portable/
+          Copy-Item src-tauri/target/release/kenku-vst-host.exe kenku-portable/
+          Get-ChildItem kenku-portable | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,2)}}
+          Compress-Archive -Path kenku-portable -DestinationPath "kenku-portable-$version-win64.zip" -Force
+          Write-Host "zip: $((Get-Item "kenku-portable-$version-win64.zip").Length / 1MB) MB"
+
+      - name: Upload the build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kenku-portable-${{ steps.version.outputs.version }}-win64
+          path: kenku-portable-${{ steps.version.outputs.version }}-win64.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Kenku v${{ steps.version.outputs.version }}
+          # A pre-release suffix (0.2.0-beta.1) marks the release as such.
+          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          generate_release_notes: true
+          files: kenku-portable-${{ steps.version.outputs.version }}-win64.zip
+          body: |
+            Windows x64, portable build.
+
+            Unzip `kenku-portable-${{ steps.version.outputs.version }}-win64.zip` and run `kenku.exe`.
+            **Keep `kenku-vst-host.exe` in the same folder** - it hosts the VST2
+            plugins in a separate process (a crashing plugin cannot take the app
+            down); without it everything still works, but the VST panel reports
+            `host: not found`.
+
+            Requirements: Windows 10/11 x64 and the WebView2 runtime (preinstalled
+            on Windows 11 and on Windows 10 with Edge). Nothing else has to be
+            installed - the noise-reduction model is inside the exe.
+
+            To send the processed voice to Discord or OBS, install
+            [VB-CABLE](https://vb-audio.com/Cable/), pick it as **Virtual output**
+            in Kenku and select `CABLE Output` as the microphone in the other
+            application (disable its noise suppression / echo cancellation).

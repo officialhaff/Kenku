@@ -10,6 +10,10 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+
+# Local portable build and the zip the release workflow produces
+/kenku-portable/
+/kenku-portable-*.zip
 *.local
 
 # Editor directories and files

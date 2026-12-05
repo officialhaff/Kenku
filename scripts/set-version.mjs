@@ -1,0 +1,94 @@
+// Stamps one version into every manifest that ends up in the shipped binary.
+//
+//   node scripts/set-version.mjs 0.2.0        # or `npm run version:set 0.2.0`
+//
+// `tauri.conf.json` is what Tauri writes into the Windows file version of
+// `kenku.exe`, `Cargo.toml` decides the crate version (and therefore the version
+// reported by the binaries), and `package.json` keeps the npm side in sync. The
+// release workflow runs this with the tag name, so `git tag v0.2.0 && git push
+// --tags` is enough - a mismatch between the tag and the manifests would
+// otherwise ship an exe labelled with an older version.
+
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const version = (process.argv[2] ?? "").trim().replace(/^v/i, "");
+if (!/^\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$/.test(version)) {
+  console.error(
+    `[set-version] '${process.argv[2] ?? ""}' is not a version, expected something like 0.2.0 or 0.2.0-beta.1`,
+  );
+  process.exit(1);
+}
+
+const root = process.cwd();
+let changed = 0;
+
+/** Rewrites only the top-level `"version"` value, keeping the original layout. */
+function stampJson(relativePath) {
+  const path = join(root, relativePath);
+  const source = readFileSync(path, "utf8");
+  // Both files declare `version` as one of their first keys; dependency ranges
+  // live under other keys and never match `"version"`.
+  const pattern = /("version"\s*:\s*")[^"]*(")/;
+  const match = source.match(pattern);
+  if (!match) {
+    console.error(`[set-version] ${relativePath}: no "version" field found`);
+    process.exit(1);
+  }
+  if (match[0] === `"version": "${version}"`) {
+    console.log(`[set-version] ${relativePath}: already ${version}`);
+    return;
+  }
+  writeFileSync(path, source.replace(pattern, `$1${version}$2`));
+  console.log(`[set-version] ${relativePath}: ${match[0]} -> "version": "${version}"`);
+  changed += 1;
+}
+
+/** Only the `[package]` version, not the ones inside `[dependencies]`. */
+function stampCargoToml(relativePath) {
+  const path = join(root, relativePath);
+  const source = readFileSync(path, "utf8");
+  const pattern = /^version = "[^"]*"$/m;
+  const match = source.match(pattern);
+  if (!match) {
+    console.error(`[set-version] ${relativePath}: no top-level version line found`);
+    process.exit(1);
+  }
+  if (match[0] === `version = "${version}"`) {
+    console.log(`[set-version] ${relativePath}: already ${version}`);
+    return;
+  }
+  writeFileSync(path, source.replace(pattern, `version = "${version}"`));
+  console.log(`[set-version] ${relativePath}: ${match[0]} -> version = "${version}"`);
+  changed += 1;
+}
+
+/** `Cargo.lock` lists our own version too; leaving it stale breaks `--locked`. */
+function stampCargoLock(relativePath) {
+  const path = join(root, relativePath);
+  if (!existsSync(path)) {
+    console.log(`[set-version] ${relativePath}: not present, skipped`);
+    return;
+  }
+  const source = readFileSync(path, "utf8");
+  const pattern = /(\[\[package\]\]\r?\nname = "kenku"\r?\nversion = ")[^"]*(")/;
+  if (!pattern.test(source)) {
+    console.error(`[set-version] ${relativePath}: no [[package]] entry for kenku`);
+    process.exit(1);
+  }
+  const updated = source.replace(pattern, `$1${version}$2`);
+  if (updated === source) {
+    console.log(`[set-version] ${relativePath}: already ${version}`);
+    return;
+  }
+  writeFileSync(path, updated);
+  console.log(`[set-version] ${relativePath}: stamped ${version}`);
+  changed += 1;
+}
+
+stampJson("package.json");
+stampCargoToml("src-tauri/Cargo.toml");
+stampCargoLock("src-tauri/Cargo.lock");
+stampJson("src-tauri/tauri.conf.json");
+
+console.log(`[set-version] ${changed} file(s) updated to ${version}`);

@@ -177,9 +177,40 @@ cargo clean --profile release  # drop the release build + bundled installers
 cargo clean                    # everything
 ```
 
-`dist/` always keeps a ready-to-run copy of the last release build
+`kenku-portable/` always keeps a ready-to-run copy of the last release build
 (`kenku.exe` + `kenku-vst-host.exe`), so cleaning the target directory never
-leaves you without a working app.
+leaves you without a working app. The release workflow produces the very same
+folder and ships it as `kenku-portable-<version>-win64.zip`.
+
+## Releasing
+
+Releases are driven by a git tag: `.github/workflows/release.yml` builds on
+`windows-latest` and publishes a GitHub release.
+
+```bash
+npm run version:set 0.2.0          # optional: keep the manifests in sync too
+git commit -am "version 0.2.0"
+git tag v0.2.0
+git push origin main --tags
+```
+
+The workflow:
+
+1. takes the version from the tag (`v` is optional),
+2. stamps it into `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`
+   and `src-tauri/tauri.conf.json`, so the exe's Windows file version and the
+   release always match even if the manifests were not bumped,
+3. builds `kenku-vst-host` and `kenku` in release (`--locked`) and stages the
+   helper for `bundle.externalBin`,
+4. assembles `kenku-portable/` with the two executables and zips it as
+   `kenku-portable-<version>-win64.zip`,
+5. uploads the zip as a workflow artifact and attaches it to the release, with
+   generated release notes.
+
+A version with a suffix (`0.2.0-beta.1`) is published as a pre-release. The
+workflow can also be started by hand (*Actions → Release → Run workflow*); it then
+creates the tag at the current commit. `npm run version:set` is a convenience
+only - the workflow re-stamps the tag either way.
 
 ### What the app needs at runtime
 
