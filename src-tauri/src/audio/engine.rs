@@ -19,13 +19,13 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use arc_swap::ArcSwap;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, SupportedStreamConfig};
 use parking_lot::Mutex;
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::audio::effects::{Params, VoiceProcessor};
+use crate::audio::dsp::{DspChain, DspCommand, DspState, DspStatus, MAX_DSP_SLOTS};
+use crate::audio::effects::EffectKind;
 use crate::audio::host::{HostManager, VstIo, VstStatus};
 use crate::audio::rt;
 
@@ -49,6 +49,9 @@ const IDLE_VST_BLOCK: u32 = 512;
 const MAX_PENDING_VST_BLOCKS: usize = 2;
 /// Crossfade length for the drift correction splice and for fade-outs.
 const SLIP_FADE: usize = 32;
+/// Room for the UI -> worker DSP commands. Commands are tiny and the worker
+/// drains them every iteration, so this is far more than a UI can produce.
+const DSP_COMMAND_CAPACITY: usize = 256;
 
 /// Counters shared between the callbacks, the worker and the UI.
 #[derive(Default)]
@@ -60,6 +63,17 @@ struct EngineStats {
     block_frames: AtomicU32,
     sample_rate: AtomicU32,
     channels: AtomicU32,
+    /// Level the capture callback last measured (0.0 ..= 1.0). It is what the
+    /// microphone level bar shows while the pipeline runs - the very signal the
+    /// voice is made of, not a second stream on the same device.
+    input_peak: AtomicU32,
+}
+
+impl EngineStats {
+    /// Last measured microphone level (0.0 ..= 1.0).
+    fn input_peak(&self) -> f32 {
+        f32::from_bits(self.input_peak.load(Ordering::Relaxed))
+    }
 }
 
 /// Which role a playback stream plays (for the UI and for the diagnostics).
@@ -217,6 +231,10 @@ pub struct AudioEngine {
     /// open either way: muting only replaces the samples with silence, so toggling
     /// it back is instant.
     monitor: Arc<AtomicBool>,
+    /// Preview capture that feeds the microphone level bar under the input
+    /// picker while the pipeline is stopped (`start_mic_monitor`). It lives in
+    /// its own lock, so opening or closing it never blocks the pipeline.
+    mic_monitor: Mutex<Option<MicMonitor>>,
 }
 
 struct EngineInner {
@@ -224,11 +242,32 @@ struct EngineInner {
     sinks: Vec<SinkStream>,
     /// Optional level meter on the virtual cable's recording endpoint.
     cable_monitor: Option<CableMonitor>,
-    params: Arc<ArcSwap<Params>>,
-    current: Params,
+    /// Built-in effect chain: which effect sits in which slot and with which
+    /// values. This is the *desired* state (presets and `dsp_status` read it);
+    /// the worker thread owns the live instances.
+    dsp: DspState,
+    /// Carries the changes above to the worker. `None` while nothing runs -
+    /// `start()` then builds the chain straight from `dsp`.
+    dsp_commands: Option<Producer<DspCommand>>,
     config: Option<PipelineConfig>,
     stop: Option<Arc<AtomicBool>>,
     worker: Option<JoinHandle<()>>,
+}
+
+impl EngineInner {
+    /// Hands one DSP change to the worker.
+    ///
+    /// Without a running pipeline there is nothing to update: the chain is built
+    /// from `dsp` on the next `start()`, so dropping the command loses nothing.
+    fn send_dsp(&mut self, command: DspCommand) {
+        if let Some(tx) = self.dsp_commands.as_mut() {
+            if tx.push(command).is_err() {
+                // Only a stalled/killed worker can fill the queue; the mirror is
+                // still correct, so the chain is rebuilt from it on restart.
+                eprintln!("[audio] dsp command queue is full");
+            }
+        }
+    }
 }
 
 /// Capture stream that measures what actually arrives on the cable, i.e. what
@@ -244,16 +283,35 @@ impl CableMonitor {
     }
 }
 
+/// Preview capture on the selected microphone, used only by the level bar under
+/// the input picker while the pipeline is stopped.
+///
+/// It measures and throws the samples away, so it can never leak into the voice
+/// path. The stream is closed again as soon as the pipeline starts (the real
+/// capture publishes its own level) or the window goes to the tray.
+struct MicMonitor {
+    /// Device the stream is open on: reopening an identical request would blink
+    /// the bar for nothing.
+    device: String,
+    _stream: cpal::Stream,
+    peak: Arc<AtomicU32>,
+}
+
+impl MicMonitor {
+    fn peak(&self) -> f32 {
+        f32::from_bits(self.peak.load(Ordering::Relaxed))
+    }
+}
+
 impl AudioEngine {
     pub fn new() -> Self {
-        let current = Params::default();
         Self {
             inner: Mutex::new(EngineInner {
                 input: None,
                 sinks: Vec::new(),
                 cable_monitor: None,
-                params: Arc::new(ArcSwap::from_pointee(current)),
-                current,
+                dsp: DspState::new(),
+                dsp_commands: None,
                 config: None,
                 stop: None,
                 worker: None,
@@ -261,6 +319,7 @@ impl AudioEngine {
             vst: Arc::new(HostManager::new()),
             stats: Arc::new(EngineStats::default()),
             monitor: Arc::new(AtomicBool::new(true)),
+            mic_monitor: Mutex::new(None),
         }
     }
 
@@ -282,6 +341,11 @@ impl AudioEngine {
 
         // Reconfiguring always means a full restart.
         teardown(&mut inner);
+
+        // The level-bar preview holds the same microphone the pipeline is about
+        // to open; it closes first and the meter switches to the capture levels
+        // of the pipeline itself (`mic_level`).
+        self.stop_mic_monitor();
 
         let host = cpal::default_host();
         let input_device = pick_input_device(&host, input_name)?;
@@ -407,17 +471,20 @@ impl AudioEngine {
         let stop = Arc::new(AtomicBool::new(false));
         let worker = {
             let stop = Arc::clone(&stop);
-            let params = Arc::clone(&inner.params);
             let stats = Arc::clone(&self.stats);
             let monitor = Arc::clone(&self.monitor);
             let vst_manager = Some(Arc::clone(&self.vst));
-            let dsp = VoiceProcessor::new(sample_rate, channels);
+            // The built-in effects start from the desired state and are kept up
+            // to date through this ring buffer, so the worker never takes a lock.
+            let dsp = DspChain::from_state(&inner.dsp, sample_rate, channels, block_frames * 4);
+            let (dsp_tx, dsp_rx) = RingBuffer::<DspCommand>::new(DSP_COMMAND_CAPACITY);
+            inner.dsp_commands = Some(dsp_tx);
             thread::spawn(move || {
                 worker_loop(
                     mic_consumer,
                     alive_handles,
                     dsp,
-                    params,
+                    dsp_rx,
                     monitor,
                     vst,
                     vst_manager,
@@ -453,7 +520,12 @@ impl AudioEngine {
         // Rough end-to-end estimate: the sink prefill (four periods plus a block),
         // the WASAPI buffer of the device (about one period) and one capture
         // period.
-        let latency_frames = (max_period * 5 + block_frames * 2) as f32;
+        // Rough end-to-end estimate: the sink prefill (four periods plus a block),
+        // the WASAPI buffer of the device (about one period) and one capture
+        // period - plus whatever the built-in effects add (the pitch shifter and
+        // the denoiser have lookahead, the others are delay free).
+        let dsp_latency = inner.dsp.latency_frames(sample_rate);
+        let latency_frames = (max_period * 5 + block_frames * 2 + dsp_latency) as f32;
         self.stats.latency_ms.store(
             (latency_frames * 1000.0 / sample_rate as f32).to_bits(),
             Ordering::Relaxed,
@@ -492,18 +564,178 @@ impl AudioEngine {
         Ok(())
     }
 
-    pub fn set_pitch(&self, semitones: f32) -> Result<(), String> {
-        let mut inner = self.inner.lock();
-        inner.current.pitch_semitones = semitones.clamp(-12.0, 12.0);
-        inner.params.store(Arc::new(inner.current));
+    // --- Microphone level bar ------------------------------------------------
+    //
+    // "Is the microphone picking anything up, and how loud is it?" has to be
+    // answerable *before* Start is pressed, so the pipeline cannot be the only
+    // source: while it is stopped the window opens a preview capture on the
+    // selected device. While it runs the preview is closed and the meter reads
+    // the level of the real capture instead - one device, one stream.
+
+    /// Opens (or keeps) a preview capture on `input_name` for the level bar.
+    ///
+    /// An empty name means the system default microphone, like `start()`.
+    pub fn start_mic_monitor(&self, input_name: &str) -> Result<(), String> {
+        // Already metering this very device: keep the stream. Reopening it
+        // would blink the bar every time the window is re-shown.
+        let already_open = self
+            .mic_monitor
+            .lock()
+            .as_ref()
+            .map(|monitor| monitor.device == input_name)
+            .unwrap_or(false);
+        if already_open {
+            return Ok(());
+        }
+        // Build first, swap afterwards: WASAPI takes a moment to spin a device
+        // up and the lock must not be held while it does.
+        let monitor = build_mic_monitor(&cpal::default_host(), input_name)?;
+        *self.mic_monitor.lock() = Some(monitor);
         Ok(())
     }
 
-    pub fn set_denoise(&self, intensity: f32) -> Result<(), String> {
+    /// Closes the preview capture: the bar then shows the pipeline's level, or
+    /// nothing at all when the pipeline is stopped too.
+    pub fn stop_mic_monitor(&self) {
+        *self.mic_monitor.lock() = None;
+    }
+
+    /// Level of the microphone for the bar under the input picker (0.0 ..= 1.0).
+    ///
+    /// A running pipeline wins: its capture is the signal the voice is actually
+    /// made of. Without it the preview stream is asked, and when neither exists
+    /// (no device picked, preview not started yet) there is nothing to show.
+    pub fn mic_level(&self) -> Option<f32> {
+        // Lock order matters, and it is always `inner` then `mic_monitor`
+        // (`start` closes the preview while holding `inner`).
+        let pipeline_runs = {
+            let inner = self.inner.lock();
+            inner.input.is_some()
+        };
+        if pipeline_runs {
+            return Some(self.stats.input_peak());
+        }
+        self.mic_monitor
+            .lock()
+            .as_ref()
+            .map(|monitor| monitor.peak())
+    }
+
+    // --- Built-in DSP chain -------------------------------------------------
+    //
+    // The UI drives the chain slot by slot; every change updates the desired
+    // state (`inner.dsp`, what presets store) and is forwarded to the worker,
+    // which owns the live effect instances.
+
+    /// Master switch of the "DSP effects" card. Default is off.
+    pub fn set_dsp_enabled(&self, enabled: bool) -> Result<(), String> {
         let mut inner = self.inner.lock();
-        inner.current.denoise_intensity = intensity.clamp(0.0, 1.0);
-        inner.params.store(Arc::new(inner.current));
+        inner.dsp.enabled = enabled;
+        inner.send_dsp(DspCommand::Enable(enabled));
         Ok(())
+    }
+
+    /// Puts a built-in effect into a slot, replacing whatever was there.
+    pub fn load_dsp(&self, slot: usize, kind: EffectKind) -> Result<(), String> {
+        let mut inner = self.inner.lock();
+        inner.dsp.load(slot, kind)?;
+        let params = inner
+            .dsp
+            .slots
+            .get(slot)
+            .and_then(|slot| slot.as_ref())
+            .map(|slot| slot.params.clone())
+            .unwrap_or_default();
+        inner.send_dsp(DspCommand::Load { slot, kind, params });
+        Ok(())
+    }
+
+    pub fn remove_dsp(&self, slot: usize) -> Result<(), String> {
+        let mut inner = self.inner.lock();
+        inner.dsp.remove(slot)?;
+        inner.send_dsp(DspCommand::Remove { slot });
+        Ok(())
+    }
+
+    /// Moves an effect to another slot (drag and drop / Alt+arrows in the rack).
+    pub fn move_dsp(&self, from: usize, to: usize) -> Result<(), String> {
+        let mut inner = self.inner.lock();
+        inner.dsp.move_slot(from, to)?;
+        inner.send_dsp(DspCommand::Move { from, to });
+        Ok(())
+    }
+
+    /// Sets one knob of one slot. The value is clamped by `DspState`, and the
+    /// clamped value is what the worker gets.
+    pub fn set_dsp_param(&self, slot: usize, index: usize, value: f32) -> Result<(), String> {
+        let mut inner = self.inner.lock();
+        inner.dsp.set_param(slot, index, value)?;
+        let value = inner
+            .dsp
+            .slots
+            .get(slot)
+            .and_then(|slot| slot.as_ref())
+            .and_then(|slot| slot.params.get(index).copied())
+            .unwrap_or(value);
+        inner.send_dsp(DspCommand::Param { slot, index, value });
+        Ok(())
+    }
+
+    /// Everything the UI needs to draw the rack and the sliders.
+    pub fn dsp_status(&self) -> DspStatus {
+        let inner = self.inner.lock();
+        inner.dsp.status(self.status_sample_rate())
+    }
+
+    /// The whole chain - this is what a preset saves.
+    pub fn dsp_state(&self) -> DspState {
+        self.inner.lock().dsp.clone()
+    }
+
+    /// Replaces the whole chain (loading a preset, or migrating the settings an
+    /// old preset stored as two global switches). Slots the state does not use
+    /// are emptied, like the VST rack does on a preset load.
+    pub fn apply_dsp_state(&self, mut state: DspState) -> Result<(), String> {
+        state.slots.resize(MAX_DSP_SLOTS, None);
+        let mut inner = self.inner.lock();
+        for slot in 0..MAX_DSP_SLOTS {
+            if state.slots[slot].is_some() {
+                continue;
+            }
+            if inner.dsp.slots.get(slot).and_then(|slot| slot.as_ref()).is_some() {
+                inner.dsp.remove(slot)?;
+                inner.send_dsp(DspCommand::Remove { slot });
+            }
+        }
+        for (slot, entry) in state.slots.iter().enumerate() {
+            let Some(entry) = entry else { continue };
+            inner.dsp.load_slot(slot, entry.clone())?;
+            let params = inner
+                .dsp
+                .slots
+                .get(slot)
+                .and_then(|slot| slot.as_ref())
+                .map(|slot| slot.params.clone())
+                .unwrap_or_default();
+            inner.send_dsp(DspCommand::Load {
+                slot,
+                kind: entry.kind,
+                params,
+            });
+        }
+        inner.dsp.enabled = state.enabled;
+        inner.send_dsp(DspCommand::Enable(state.enabled));
+        Ok(())
+    }
+
+    /// Sample rate the effects are (or will be) running at.
+    fn status_sample_rate(&self) -> u32 {
+        let rate = self.stats.sample_rate.load(Ordering::Relaxed);
+        if rate == 0 {
+            TARGET_SAMPLE_RATE
+        } else {
+            rate
+        }
     }
 
     /// Turns local monitoring ("hear myself") on or off.
@@ -649,6 +881,9 @@ fn teardown(inner: &mut EngineInner) {
     if let Some(stop) = inner.stop.take() {
         stop.store(true, Ordering::Release);
     }
+    // Dropping the producer makes the worker's `pop()` fail, which ends its
+    // command drain; the chain is rebuilt from `inner.dsp` on the next start.
+    inner.dsp_commands = None;
     if let Some(worker) = inner.worker.take() {
         let _ = worker.join();
     }
@@ -659,8 +894,8 @@ fn teardown(inner: &mut EngineInner) {
 fn worker_loop(
     mut mic: Consumer<f32>,
     mut sinks: Vec<SinkHandle>,
-    mut dsp: VoiceProcessor,
-    params: Arc<ArcSwap<Params>>,
+    mut dsp: DspChain,
+    mut dsp_commands: Consumer<DspCommand>,
     monitor: Arc<AtomicBool>,
     mut vst: Option<VstIo>,
     vst_manager: Option<Arc<HostManager>>,
@@ -690,6 +925,13 @@ fn worker_loop(
     while !stop.load(Ordering::Acquire) {
         let mut did_work = false;
 
+        // Apply everything the UI changed since the last iteration. The ring is
+        // small, the commands are cheap and the UI coalesces slider moves, so
+        // this never costs more than a few pushes per block.
+        while let Ok(command) = dsp_commands.pop() {
+            dsp.apply(command);
+        }
+
         if let Some(io) = vst.as_ref() {
             let ready = io.is_alive() && io.is_ready();
             if ready && !vst_ready {
@@ -708,13 +950,10 @@ fn worker_loop(
             if pending_mic > 0 {
                 let want = pending_mic.min(max_frames);
                 carry_frames = pop_frames(&mut mic, &mut carry, want, ch);
-                // The DSP runs exactly once per chunk, even if the chunk is
-                // handed to the host in several parts.
+                // The DSP chain runs exactly once per chunk, even if the chunk
+                // is handed to the host in several parts.
                 if carry_frames > 0 {
-                    let p = params.load();
-                    if !p.is_bypass() {
-                        dsp.process(&mut carry[..carry_frames * ch], carry_frames, &p);
-                    }
+                    dsp.process(&mut carry[..carry_frames * ch], carry_frames);
                 }
             }
         }
@@ -1081,6 +1320,9 @@ where
     // Reused per callback; grown once and then allocation free.
     let mut scratch: Vec<f32> = Vec::with_capacity(16_384);
     let mut boosted = false;
+    // Level for the microphone bar: measured where the samples already are, so
+    // it costs nothing and shows exactly what the voice is made of.
+    let mut level = 0.0f32;
     let error_stats = Arc::clone(&stats);
     // A fresh WASAPI stream often reports one overrun while it settles (the
     // device runs before the worker has drained its first buffer). That is the
@@ -1100,6 +1342,17 @@ where
                     return;
                 }
                 let samples = &scratch[..frames * pipeline_channels];
+                let mut highest = 0.0f32;
+                for sample in samples {
+                    let value = sample.abs();
+                    if value > highest {
+                        highest = value;
+                    }
+                }
+                // Fast attack, slow release: a reading taken a few dozen
+                // milliseconds apart still catches every syllable.
+                level = highest.max(level * 0.85);
+                stats.input_peak.store(level.to_bits(), Ordering::Relaxed);
                 let (_pushed, rest) = producer.push_partial_slice(samples);
                 if !rest.is_empty() {
                     stats
@@ -1276,6 +1529,43 @@ fn build_cable_monitor(
                     },
                     capture_name,
                 ));
+            }
+            Err(err) => last = err,
+        }
+    }
+    Err(last)
+}
+
+/// Opens the preview capture behind the microphone level bar.
+///
+/// It is deliberately a plain peak meter (`build_peak_stream`): the samples are
+/// metered and dropped, nothing is stored or routed anywhere.
+fn build_mic_monitor(host: &cpal::Host, name: &str) -> Result<MicMonitor, String> {
+    let device = pick_input_device(host, name)?;
+    let supported = pick_config(&device, true, TARGET_SAMPLE_RATE)?;
+    let format = supported.sample_format();
+    let resolved = device.to_string();
+
+    let peak = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+    let mut last = String::from("no usable configuration for the microphone meter");
+    for buffer_size in [
+        // A small block keeps the bar responsive - this stream only scans for
+        // the peak, so it costs next to nothing.
+        fixed_buffer_size(&supported, 512),
+        cpal::BufferSize::Default,
+    ] {
+        let mut config = supported.config();
+        config.buffer_size = buffer_size;
+        match build_peak_stream(&device, config, format, Arc::clone(&peak)) {
+            Ok(stream) => {
+                stream
+                    .play()
+                    .map_err(|err| format!("microphone meter could not start: {err}"))?;
+                return Ok(MicMonitor {
+                    device: resolved,
+                    _stream: stream,
+                    peak,
+                });
             }
             Err(err) => last = err,
         }
@@ -2060,15 +2350,19 @@ mod tests {
 
         let handle = {
             let stop = Arc::clone(&stop);
-            let params = Arc::new(ArcSwap::from_pointee(Params::default()));
             let stats = Arc::new(EngineStats::default());
             let (sink, _counters) = test_sink(out_tx, SinkRole::Monitor, BLOCK, 0);
+            let (dsp_tx, dsp_rx) = RingBuffer::<DspCommand>::new(DSP_COMMAND_CAPACITY);
+            let dsp = DspChain::from_state(&DspState::new(), 48_000, CH, BLOCK * 4);
             thread::spawn(move || {
+                // Holding the producer keeps the command ring connected; the
+                // test never sends anything, so the chain stays bypassed.
+                let _dsp_tx = dsp_tx;
                 worker_loop(
                     mic_rx,
                     vec![sink],
-                    VoiceProcessor::new(48_000, CH),
-                    params,
+                    dsp,
+                    dsp_rx,
                     Arc::new(AtomicBool::new(true)),
                     None, // bypass mode: no VST round trip in this test
                     None,

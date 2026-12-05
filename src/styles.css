@@ -510,6 +510,109 @@ input[type="range"]::-moz-range-thumb {
   transition: width 0.1s linear;
 }
 
+/* --- Microphone test meter ------------------------------------------------ */
+
+/* The switch and the bar share one row: the switch arms the meter, the bar and
+   its dB readout use whatever width is left. */
+.mic-test {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 1px;
+}
+
+.mic-test .switch {
+  flex: none;
+}
+
+/* The bar under the input picker, Discord style: a green level that follows the
+   voice with a peak marker that falls back slowly. The width is written every
+   animation frame in `main.js`, so it is intentionally not transitioned here -
+   the smoothing happens in the loop. */
+.mic-meter {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mic-meter-track {
+  position: relative;
+  flex: 1;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+}
+
+/* Notches over the fill: the level is easier to read at a glance and the bar
+   looks like the segmented meters people know from voice chats. */
+.mic-meter-track::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    90deg,
+    transparent 0 7px,
+    rgba(26, 27, 30, 0.55) 7px 9px
+  );
+  pointer-events: none;
+}
+
+.mic-meter-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #1a8f4c 0%, #23a55a 55%, #57f287 100%);
+  box-shadow: 0 0 10px rgba(35, 165, 90, 0.5);
+}
+
+.mic-meter-peak {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: #b8ffd0;
+  transform: translateX(-1px);
+  opacity: 0;
+  transition: opacity 0.3s var(--ease);
+  pointer-events: none;
+}
+
+.mic-meter-label {
+  flex: none;
+  min-width: 74px;
+  text-align: right;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  transition: color 0.14s var(--ease);
+}
+
+.mic-meter-label.is-live {
+  color: #57f287;
+  font-weight: 600;
+}
+
+/* Switched off (or not metering): the bar stays visible so the switch has an
+   obvious companion, but it is dimmed and empty. */
+.mic-meter.is-off .mic-meter-track {
+  opacity: 0.55;
+}
+
+/* The microphone could not be opened for the test. */
+.mic-meter-label.is-warn {
+  color: #f0b354;
+  font-weight: 600;
+}
+
 /* --- Buttons ------------------------------------------------------------- */
 
 .btn {
@@ -625,42 +728,6 @@ input[type="range"]::-moz-range-thumb {
 .status-dot.error {
   background: var(--danger);
   box-shadow: 0 0 0 3px var(--danger-soft);
-}
-
-/* --- Effects ------------------------------------------------------------- */
-
-.effects {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.effect {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 0;
-  border-top: 1px solid var(--border);
-}
-
-.effects .effect:first-child {
-  border-top: none;
-  padding-top: 0;
-}
-
-.effects .effect:last-child {
-  padding-bottom: 0;
-}
-
-.effect-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.effect-body {
-  padding: 0 2px;
 }
 
 /* --- VST rack ------------------------------------------------------------ */
@@ -836,6 +903,133 @@ input[type="range"]::-moz-range-thumb {
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
   transform: rotate(-1.5deg) scale(1.02);
   opacity: 0.96;
+}
+
+/* --- Built-in DSP rack --------------------------------------------------- */
+
+/* The rack (and everything below the master switch) only exists while the
+   built-in effects are switched on. */
+#dsp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#dsp-body[hidden],
+#dsp-off-hint[hidden] {
+  display: none;
+}
+
+/* The slot rows reuse the VST rack: same geometry, same drag behaviour. */
+.dsp-slot .vst-slot-name {
+  font-weight: 600;
+}
+
+/* An empty row is a button: clicking anywhere on it opens the picker. */
+.dsp-slot.is-empty {
+  cursor: pointer;
+}
+
+.dsp-slot.is-empty:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.dsp-slot .dsp-slot-value {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* An effect that cannot run at the current sample rate. */
+.dsp-slot .dsp-slot-value.warn,
+.modal-hint.warn {
+  color: var(--danger);
+}
+
+/* One square tile per effect in the picker. */
+.dsp-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(146px, 1fr));
+  gap: 8px;
+  overflow-y: auto;
+  max-height: min(56vh, 460px);
+  padding-right: 2px;
+}
+
+.dsp-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  aspect-ratio: 1 / 1;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.13s var(--ease), background-color 0.13s var(--ease),
+    transform 0.1s var(--ease);
+}
+
+.dsp-tile:hover {
+  background: var(--surface-3);
+  border-color: var(--accent-line);
+}
+
+.dsp-tile:active {
+  transform: scale(0.985);
+}
+
+.dsp-tile.is-current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dsp-tile-name {
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.dsp-tile-description {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+/* One knob row per parameter in the effect window. */
+.dsp-params {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 2px 2px 4px;
+}
+
+.dsp-param {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.dsp-param-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dsp-param-label {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.dsp-param-value {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
 }
 
 /* While dragging, the whole window shows a grabbing cursor. */

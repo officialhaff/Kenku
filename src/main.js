@@ -9,14 +9,26 @@ const stopBtn = document.querySelector("#stop-btn");
 const refreshBtn = document.querySelector("#refresh-btn");
 const statusDot = document.querySelector("#status-dot");
 const statusText = document.querySelector("#status-text");
-const pitchSlider = document.querySelector("#pitch-slider");
-const denoiseSlider = document.querySelector("#denoise-slider");
-const pitchValue = document.querySelector("#pitch-value");
-const denoiseValue = document.querySelector("#denoise-value");
-const pitchEnabled = document.querySelector("#pitch-enabled");
-const denoiseEnabled = document.querySelector("#denoise-enabled");
-const pitchField = document.querySelector("#pitch-field");
-const denoiseField = document.querySelector("#denoise-field");
+const dspEnabled = document.querySelector("#dsp-enabled");
+const dspValue = document.querySelector("#dsp-value");
+const dspDot = document.querySelector("#dsp-dot");
+const dspText = document.querySelector("#dsp-text");
+const dspBody = document.querySelector("#dsp-body");
+const dspOffHint = document.querySelector("#dsp-off-hint");
+const dspSlots = document.querySelector("#dsp-slots");
+const dspAddSlotBtn = document.querySelector("#dsp-add-slot");
+const dspSlotCount = document.querySelector("#dsp-slot-count");
+const dspPickerModal = document.querySelector("#dsp-picker-modal");
+const dspPicker = document.querySelector("#dsp-picker");
+const dspPickerTitle = document.querySelector("#dsp-picker-title");
+const dspPickerClose = document.querySelector("#dsp-picker-close");
+const dspParamsModal = document.querySelector("#dsp-params-modal");
+const dspParamsTitle = document.querySelector("#dsp-params-title");
+const dspParamsDescription = document.querySelector("#dsp-params-description");
+const dspParamsList = document.querySelector("#dsp-params");
+const dspParamsClose = document.querySelector("#dsp-params-close");
+const dspParamsRemove = document.querySelector("#dsp-params-remove");
+const dspParamsHint = document.querySelector("#dsp-params-hint");
 const vstPath = document.querySelector("#vst-path");
 const vstLoadBtn = document.querySelector("#vst-load-btn");
 const vstSlots = document.querySelector("#vst-slots");
@@ -45,6 +57,11 @@ const xrunValue = document.querySelector("#xrun-value");
 const sampleRateValue = document.querySelector("#sample-rate-value");
 const sinksValue = document.querySelector("#sinks-value");
 const cableMeter = document.querySelector("#cable-meter");
+const micMeter = document.querySelector("#mic-meter");
+const micMeterFill = document.querySelector("#mic-meter-fill");
+const micMeterPeak = document.querySelector("#mic-meter-peak");
+const micMeterLabel = document.querySelector("#mic-meter-label");
+const micTestEnabledEl = document.querySelector("#mic-test-enabled");
 const monitorSwitch = document.querySelector("#monitor-switch");
 const monitorEnabled = document.querySelector("#monitor-enabled");
 const monitorValue = document.querySelector("#monitor-value");
@@ -77,6 +94,9 @@ function setRunning(value) {
   inputSelect.disabled = value;
   monitorSelect.disabled = value;
   cableSelect.disabled = value;
+  // The mic test bar follows the transport: its own preview capture must let go
+  // of the microphone once the pipeline opens it.
+  syncMicPreview();
 }
 
 // Fill a device select. `emptyLabel` adds a "nothing selected" entry.
@@ -123,6 +143,7 @@ function savePrefs() {
         monitor: monitorSelect.value,
         cable: cableSelect.value,
         monitorOn: monitorEnabled.checked,
+        micTestOn: micTestEnabled,
       }),
     );
   } catch {
@@ -212,6 +233,9 @@ async function refreshDevices() {
 
     updateCableHint(virtualDevices.length);
     applyMonitor(true);
+    // The list (and the selection) may have changed: the preview stream of the
+    // mic test bar has to follow the selected device.
+    syncMicPreview();
   } catch (err) {
     setStatus("error", `Failed to list devices: ${err}`);
   }
@@ -252,6 +276,228 @@ async function stop() {
   }
 }
 
+// --- Microphone test meter ---------------------------------------------------
+//
+// The bar under the input picker answers "is anything arriving at all, and how
+// loud is it?" - but only when the "Mic test" switch asks for it. Measuring all
+// the time is tiring (a blinking bar next to a mic picker) and it keeps the
+// microphone open, so the meter is armed by hand like a real audio-settings
+// dialog and the choice survives a restart.
+//
+// While the switch is on and the pipeline is stopped the engine meters the
+// selected microphone with its own preview capture (`start_mic_monitor`); while
+// the pipeline runs the level of the real capture is used. The level is polled a
+// few dozen times a second and drawn every animation frame, so the bar snaps up
+// with the voice and eases back down - the way Discord's "Let's Check" meter
+// behaves.
+//
+// The preview is only open while the switch is on, the window is on screen and
+// nothing else needs the microphone: a recording LED that stays on for a stopped
+// voice changer is a good way to make people distrust it.
+
+/// How often the engine is asked for the level: fast enough for a 60 fps bar,
+/// rarely enough for the polling to stay invisible.
+const MIC_POLL_MS = 60;
+/// Bottom of the scale: anything quieter reads as silence. A voice sits around
+/// -30 .. -15 dBFS, which fills a readable part of the bar.
+const MIC_FLOOR_DB = -60;
+
+/// Device the engine currently has open for the preview (`null` = closed).
+let micPreviewOpen = null;
+/// Device whose preview could not be opened; not retried until something
+/// changes (another device, a hide/show pair).
+let micPreviewFailed = null;
+/// What the preview should be on right now (`null` = off).
+let micPreviewWanted = null;
+let micPreviewBusy = false;
+/// The last preview attempt failed: the bar says so instead of "nothing is
+/// metering".
+let micPreviewError = false;
+/// The "Mic test" switch: nothing is measured, opened or animated while it is
+/// off (see `applyMicTest`).
+let micTestEnabled = false;
+
+let micTarget = 0; // latest level from the engine, mapped onto the bar's 0..1
+let micShown = 0; // smoothed level that is actually drawn
+let micPeakHold = 0; // falling peak marker
+let micPeakAt = 0;
+let micPollAt = 0;
+let micPolling = false;
+let micWidth = -1; // last width written, the DOM is only touched on change
+let micLabelState = ""; // signature of what the label currently shows
+/// Set by the tray events: the window is hidden and the preview is not needed.
+let windowHidden = false;
+
+// Linear amplitude -> bar position. A dB scale is what makes a voice readable:
+// a quiet talker peaks around -35 dBFS, i.e. far below "35 % of full scale".
+function micScale(level) {
+  if (!(level > 0)) return 0;
+  const db = 20 * Math.log10(level);
+  return Math.min(1, Math.max(0, (db - MIC_FLOOR_DB) / -MIC_FLOOR_DB));
+}
+
+function micDbText(level) {
+  if (!(level > 0)) return "silent";
+  return `${Math.max(MIC_FLOOR_DB, 20 * Math.log10(level)).toFixed(0)} dB`;
+}
+
+function renderMicLabel(text, kind) {
+  const signature = `${kind}:${text}`;
+  if (signature === micLabelState) return;
+  micLabelState = signature;
+  micMeterLabel.textContent = text;
+  micMeterLabel.classList.toggle("is-live", kind === "live");
+  micMeterLabel.classList.toggle("is-warn", kind === "warn");
+  micMeter.classList.toggle("is-off", kind === "off" || kind === "warn");
+  micMeter.setAttribute("aria-valuetext", text);
+}
+
+// Puts the bar back into its "off" look: empty, dimmed and silent.
+function resetMicMeter() {
+  micTarget = 0;
+  micShown = 0;
+  micPeakHold = 0;
+  micPeakAt = 0;
+  micWidth = 0;
+  micMeterFill.style.width = "0%";
+  micMeterPeak.style.opacity = "0";
+  micMeter.setAttribute("aria-valuenow", "0");
+  micMeter.title = "Turn the microphone test on to see its level";
+  renderMicLabel("off", "off");
+}
+
+// The "Mic test" switch. Off is the default: no preview stream is opened, the
+// engine is not polled and the bar stays empty - nothing blinks at the user and
+// the microphone stays free.
+function applyMicTest() {
+  micTestEnabled = micTestEnabledEl.checked;
+  if (micTestEnabled) {
+    // Turning it on is a fresh chance for a device that failed to open.
+    micPreviewFailed = null;
+    micMeter.title = "Live level of the selected microphone";
+    renderMicLabel("—", "idle");
+  } else {
+    resetMicMeter();
+  }
+  savePrefs();
+  // Opens the preview capture (or closes it when the switch just went off).
+  syncMicPreview();
+}
+
+async function pollMicLevel() {
+  if (!micTestEnabled || micPolling) return;
+  micPolling = true;
+  try {
+    const level = await invoke("mic_level");
+    // The switch may have gone off while the answer was on its way.
+    if (!micTestEnabled) return;
+    if (typeof level === "number") {
+      micTarget = micScale(level);
+      renderMicLabel(micDbText(level), level > 0 ? "live" : "idle");
+    } else {
+      // Nothing is metering right now: a device switch, a preview that is
+      // still opening, or no microphone selected at all.
+      micTarget = 0;
+      if (micPreviewError) renderMicLabel("mic unavailable", "warn");
+      else renderMicLabel("—", "idle");
+    }
+  } catch (err) {
+    micTarget = 0;
+    if (micTestEnabled) renderMicLabel("mic unavailable", "warn");
+  } finally {
+    micPolling = false;
+  }
+}
+
+function drawMicMeter(now) {
+  requestAnimationFrame(drawMicMeter);
+
+  // Nothing to poll or draw until the "Mic test" switch arms the bar.
+  if (!micTestEnabled) return;
+
+  if (now - micPollAt >= MIC_POLL_MS) {
+    micPollAt = now;
+    pollMicLevel();
+  }
+
+  // Fast attack, slow release: the bar snaps up with every syllable and eases
+  // back down instead of flickering around the raw readings.
+  const rate = micTarget > micShown ? 0.6 : 0.14;
+  micShown += (micTarget - micShown) * rate;
+  if (micShown < 0.002) micShown = 0;
+
+  if (micShown >= micPeakHold) {
+    micPeakHold = micShown;
+    micPeakAt = now;
+  } else if (now - micPeakAt > 800) {
+    micPeakHold = Math.max(micShown, micPeakHold - 0.01);
+  }
+
+  const width = Math.round(micShown * 1000) / 10;
+  if (width !== micWidth) {
+    micWidth = width;
+    micMeterFill.style.width = `${width}%`;
+    micMeter.setAttribute("aria-valuenow", String(Math.round(width)));
+  }
+  if (micPeakHold > 0.02) {
+    micMeterPeak.style.left = `${Math.round(micPeakHold * 1000) / 10}%`;
+    micMeterPeak.style.opacity = "1";
+  } else {
+    micMeterPeak.style.opacity = "0";
+  }
+}
+
+// Opens / closes the preview capture so it matches the switch, the window and
+// the pipeline: it is only needed while the mic test is on, the pipeline is
+// stopped and the window is on screen, and it must never hold the microphone the
+// pipeline is about to open.
+function syncMicPreview() {
+  const device = inputSelect.value;
+  micPreviewWanted =
+    micTestEnabled && !running && device !== "" && !windowHidden ? device : null;
+  // Leaving the "off" state is also a fresh chance for a device that failed.
+  if (micPreviewWanted === null) {
+    micPreviewFailed = null;
+    micPreviewError = false;
+  }
+  void runMicPreview();
+}
+
+// One command at a time: a device switch while the previous stream is still
+// opening must not leave the engine metering the microphone picked before.
+async function runMicPreview() {
+  if (micPreviewBusy) return; // the running loop re-checks state when it ends
+  micPreviewBusy = true;
+  try {
+    while (micPreviewWanted !== micPreviewOpen) {
+      const wanted = micPreviewWanted;
+      // Already tried and failed: wait for the user to change something.
+      if (wanted === micPreviewFailed) break;
+
+      if (wanted === null) {
+        micPreviewOpen = null;
+        await invoke("stop_mic_monitor").catch(() => {});
+      } else {
+        micPreviewOpen = wanted;
+        try {
+          await invoke("start_mic_monitor", { inputDevice: wanted });
+          micPreviewFailed = null;
+          micPreviewError = false;
+          micMeter.title = "Live level of the selected microphone";
+        } catch (err) {
+          micPreviewOpen = null;
+          micPreviewFailed = wanted;
+          micPreviewError = true;
+          renderMicLabel("mic unavailable", "warn");
+          micMeter.title = `The microphone could not be opened for the test: ${err}`;
+        }
+      }
+    }
+  } finally {
+    micPreviewBusy = false;
+  }
+}
+
 // --- System tray ------------------------------------------------------------
 //
 // The tray icon and its menu live in Rust (`src-tauri/src/tray.rs`). Start/Stop
@@ -287,43 +533,506 @@ async function loadWindowAnimationListeners() {
     const { listen } = window.__TAURI__.event;
     await listen("window-hide", () => {
       document.documentElement.classList.add(WINDOW_HIDDEN_CLASS);
+      // Hidden in the tray: the mic test preview lets go of the microphone.
+      windowHidden = true;
+      syncMicPreview();
     });
     // The faded-out state is already painted, so dropping the class starts the
     // fade back in right away - no extra frame needed.
     await listen("window-show", () => {
       document.documentElement.classList.remove(WINDOW_HIDDEN_CLASS);
+      windowHidden = false;
+      syncMicPreview();
     });
   } catch (err) {
     // Without the events the window simply hides and shows without the fade.
   }
 }
 
-// --- Built-in effects ------------------------------------------------------
-//
-// Each effect has an on/off switch. Switching it off sends the neutral value, so
-// the Rust side takes its bit-exact bypass path: no copies, no denoiser, no
-// pitch shifter, and the slider is hidden so it cannot be changed by accident.
+// Locking the screen or a session switch hides the page without going through
+// the tray: the microphone must be released there too.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible" && !windowHidden) {
+    windowHidden = true;
+    syncMicPreview();
+  }
+});
 
-function applyPitch() {
-  const enabled = pitchEnabled.checked;
-  pitchField.hidden = !enabled;
-  const semitones = enabled ? Number(pitchSlider.value) : 0;
-  pitchValue.textContent = enabled
-    ? (semitones > 0 ? "+" : "") + semitones + " st"
-    : "off";
-  pitchValue.classList.toggle("off", !enabled);
-  syncSliderFill(pitchSlider);
-  queueParam("set_pitch", { semitones });
+// --- Built-in DSP effects ---------------------------------------------------
+//
+// The card is a rack of slots, modelled on the VST rack below: an empty slot
+// opens the picker, an occupied one opens the parameter window, and dragging /
+// Alt+arrows reorder the chain. The effects are compiled into the app (see
+// `src-tauri/src/audio/effects.rs`), the whole card is off by default and the
+// Rust side takes a bit-exact bypass while it is.
+
+/** Same limit the VST rack uses. */
+const DSP_MAX_SLOTS = 10;
+/** The rack (not the master switch) survives a restart. */
+const DSP_RACK_KEY = "kenku.dsp";
+
+/** Last `dsp_status` from the engine: the catalog plus the rack. */
+let dspStatus = {
+  enabled: false,
+  any_effect: false,
+  sample_rate: 48000,
+  slots: [],
+  catalog: [],
+  latency_ms: 0,
+};
+/** How many rows the rack draws right now (1..DSP_MAX_SLOTS). */
+let visibleDspSlots = 1;
+/** Slot whose parameters are open, or -1. */
+let dspParamsSlot = -1;
+/** Slot the picker is filling, or -1. */
+let dspPickerSlot = -1;
+let lastDspSignature = "";
+
+function dspCatalogEntry(kind) {
+  return dspStatus.catalog.find((entry) => entry.id === kind) ?? null;
 }
 
-function applyDenoise() {
-  const enabled = denoiseEnabled.checked;
-  denoiseField.hidden = !enabled;
-  const percent = enabled ? Number(denoiseSlider.value) : 0;
-  denoiseValue.textContent = enabled ? `${percent}%` : "off";
-  denoiseValue.classList.toggle("off", !enabled);
-  syncSliderFill(denoiseSlider);
-  queueParam("set_denoise", { intensity: percent / 100 });
+/**
+ * True when the effect only runs at one sample rate and the pipeline is at
+ * another one (DeepFilterNet3 needs 48 kHz). The engine then passes the signal
+ * through untouched, so the rack says so instead of looking broken.
+ */
+function dspRateMismatch(entry) {
+  return Boolean(entry?.sample_rate) && dspStatus.sample_rate !== entry.sample_rate;
+}
+
+/** Formats one parameter value the way its unit expects. */
+function formatParamValue(spec, value) {
+  // A "%" unit means the value is a 0..1 fraction shown as a percentage.
+  if (spec.unit === "%") return `${Math.round(value * 100)}%`;
+  const digits = spec.step >= 1 ? 0 : spec.step >= 0.1 ? 1 : 2;
+  const text = value.toFixed(digits);
+  return spec.unit ? `${text} ${spec.unit}` : text;
+}
+
+/** "−4 st · 35%" - the summary an occupied row shows next to the name. */
+function dspSlotSummary(slot) {
+  const entry = dspCatalogEntry(slot.kind);
+  if (!entry) return "";
+  return entry.params
+    .map((spec, index) => formatParamValue(spec, slot.params[index] ?? spec.default))
+    .join(" · ");
+}
+
+function renderDsp() {
+  const enabled = Boolean(dspStatus.enabled);
+  const effects = dspStatus.slots.filter(Boolean).length;
+
+  dspEnabled.checked = enabled;
+  dspBody.hidden = !enabled;
+  dspOffHint.hidden = enabled;
+  dspValue.textContent = enabled ? "on" : "off";
+  dspValue.classList.toggle("off", !enabled);
+  dspDot.className = "status-dot" + (enabled && effects > 0 ? " running" : "");
+  dspText.textContent = !enabled
+    ? "off"
+    : effects === 0
+      ? "no effects"
+      : `${effects} effect${effects === 1 ? "" : "s"}${
+          dspStatus.latency_ms >= 0.5 ? ` · +${Math.round(dspStatus.latency_ms)} ms` : ""
+        }`;
+
+  if (!enabled) {
+    dspSlots.innerHTML = "";
+    lastDspSignature = "";
+    return;
+  }
+
+  // Grow the rack to whatever the engine reports; a preset can fill slots above
+  // the rows that are currently drawn.
+  dspStatus.slots.forEach((slot, index) => {
+    if (slot) visibleDspSlots = Math.max(visibleDspSlots, index + 1);
+  });
+  visibleDspSlots = Math.min(Math.max(visibleDspSlots, 1), DSP_MAX_SLOTS);
+
+  const full = visibleDspSlots >= DSP_MAX_SLOTS;
+  dspAddSlotBtn.disabled = full;
+  dspAddSlotBtn.title = full
+    ? `All ${DSP_MAX_SLOTS} slots are in use`
+    : "Add an empty slot (up to 10)";
+  dspSlotCount.textContent = `${visibleDspSlots} / ${DSP_MAX_SLOTS} slots`;
+
+  // Polling every 1.5 s must not rebuild the DOM (that also destroys button
+  // focus/hover); only re-render when something actually changed.
+  const signature = JSON.stringify([
+    visibleDspSlots,
+    dspStatus.slots
+      .slice(0, visibleDspSlots)
+      .map((slot) => (slot ? [slot.kind, slot.params] : null)),
+  ]);
+  if (signature === lastDspSignature) return;
+  lastDspSignature = signature;
+
+  dspSlots.innerHTML = "";
+  for (let index = 0; index < visibleDspSlots; index++) {
+    dspSlots.appendChild(buildDspRow(index, dspStatus.slots[index] ?? null));
+  }
+}
+
+/** One row of the rack: an occupied slot or an empty one. */
+function buildDspRow(index, slot) {
+  const row = document.createElement("div");
+  row.className = "vst-slot dsp-slot " + (slot ? "occupied" : "is-empty");
+  row.dataset.slot = String(index);
+
+  const idx = document.createElement("span");
+  idx.className = "vst-slot-index";
+  idx.textContent = "#" + (index + 1);
+
+  if (slot) {
+    const handle = document.createElement("span");
+    handle.className = "drag-handle";
+    handle.title = "Drag onto another slot to move or swap";
+    handle.setAttribute("aria-hidden", "true");
+
+    const name = document.createElement("span");
+    name.className = "vst-slot-name";
+    name.textContent = slot.label;
+    name.title = slot.label;
+
+    const values = document.createElement("span");
+    values.className = "dsp-slot-value";
+    const entry = dspCatalogEntry(slot.kind);
+    const mismatch = dspRateMismatch(entry);
+    if (mismatch) {
+      values.textContent = `inactive · needs ${entry.sample_rate / 1000} kHz`;
+      values.classList.add("warn");
+      values.title = `DeepFilterNet needs a ${entry.sample_rate / 1000} kHz pipeline; this one runs at ${(dspStatus.sample_rate / 1000).toFixed(1)} kHz, so the effect passes the voice through untouched.`;
+    } else {
+      values.textContent = dspSlotSummary(slot);
+    }
+
+    const controls = document.createElement("button");
+    controls.className = "btn";
+    controls.textContent = "Controls";
+    controls.title = `Open the parameters of ${slot.label}`;
+    controls.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openDspParams(index);
+    });
+
+    const remove = document.createElement("button");
+    remove.className = "btn btn-ghost";
+    remove.textContent = "×";
+    remove.title = "Remove this effect";
+    remove.addEventListener("click", (event) => {
+      event.stopPropagation();
+      removeDsp(index);
+    });
+
+    row.append(idx, handle, name, values, controls, remove);
+    row.tabIndex = 0;
+    row.title = "Click to edit, drag to another slot, or press Alt+↑/↓";
+    row.addEventListener("click", () => openDspParams(index));
+    row.addEventListener("keydown", (event) => onSlotKeydown(event, index, moveDsp));
+    bindSlotDrag(row, index, { container: dspSlots, onMove: moveDsp });
+    return row;
+  }
+
+  const add = document.createElement("button");
+  add.className = "btn vst-add-btn";
+  add.textContent = "+ Add effect";
+  add.title = `Pick an effect for slot ${index + 1}`;
+  add.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openDspPicker(index);
+  });
+
+  row.append(idx, add);
+
+  // Only the last, still empty row can be collapsed again.
+  if (index === visibleDspSlots - 1 && visibleDspSlots > 1) {
+    const collapse = document.createElement("button");
+    collapse.className = "btn btn-ghost";
+    collapse.textContent = "×";
+    collapse.title = "Hide this empty slot";
+    collapse.addEventListener("click", (event) => {
+      event.stopPropagation();
+      removeEmptyDspSlot(index);
+    });
+    row.appendChild(collapse);
+  }
+
+  // The whole empty row is a picker button, not just the small `+ Add effect`.
+  row.title = `Slot ${index + 1} · pick an effect`;
+  row.addEventListener("click", () => openDspPicker(index));
+  return row;
+}
+
+
+
+// --- Picking an effect -----------------------------------------------------
+
+function openDspPicker(slot) {
+  dspPickerSlot = slot;
+  dspPickerTitle.textContent = `Slot ${slot + 1} · choose an effect`;
+  renderDspPicker();
+  dspPickerModal.classList.remove("hidden");
+}
+
+/** The picker is a grid of square tiles, one per effect of the catalog. */
+function renderDspPicker() {
+  dspPicker.innerHTML = "";
+  const current = dspStatus.slots[dspPickerSlot] ?? null;
+
+  for (const entry of dspStatus.catalog) {
+    const tile = document.createElement("button");
+    tile.type = "button";
+    tile.className = "dsp-tile" + (current?.kind === entry.id ? " is-current" : "");
+    tile.title = entry.description;
+
+    const name = document.createElement("span");
+    name.className = "dsp-tile-name";
+    name.textContent = entry.label;
+
+    const description = document.createElement("span");
+    description.className = "dsp-tile-description";
+    description.textContent = entry.description;
+
+    tile.append(name, description);
+    tile.addEventListener("click", () => pickDspEffect(entry.id));
+    dspPicker.appendChild(tile);
+  }
+}
+
+async function pickDspEffect(kind) {
+  const slot = dspPickerSlot;
+  dspPickerModal.classList.add("hidden");
+  if (slot < 0) return;
+  try {
+    await invoke("load_dsp", { slot, kind });
+    await refreshDspStatus();
+    // Opening the knobs right away is what makes "I picked an effect" obvious:
+    // most effects start neutral and would otherwise do nothing audible yet.
+    openDspParams(slot);
+    saveDspRack();
+  } catch (err) {
+    setStatus("error", `Could not add the effect: ${err}`);
+  }
+}
+
+// --- The parameter window --------------------------------------------------
+
+function openDspParams(slot) {
+  const state = dspStatus.slots[slot];
+  if (!state) return;
+  const entry = dspCatalogEntry(state.kind);
+  if (!entry) return;
+
+  dspParamsSlot = slot;
+  dspParamsTitle.textContent = `${state.label} · slot ${slot + 1}`;
+  dspParamsDescription.textContent = entry.description;
+  if (dspRateMismatch(entry)) {
+    // The effect cannot run at this rate, so say it instead of showing knobs
+    // that do nothing.
+    dspParamsHint.textContent = `Needs ${entry.sample_rate / 1000} kHz · running at ${(dspStatus.sample_rate / 1000).toFixed(1)} kHz, bypassed`;
+  } else {
+    dspParamsHint.textContent =
+      entry.params.length === 1 ? "1 parameter" : `${entry.params.length} parameters`;
+  }
+  dspParamsHint.title = dspParamsHint.textContent;
+  dspParamsHint.classList.toggle("warn", dspRateMismatch(entry));
+  dspParamsList.innerHTML = "";
+
+  entry.params.forEach((spec, index) => {
+    const row = document.createElement("div");
+    row.className = "dsp-param";
+
+    const head = document.createElement("div");
+    head.className = "dsp-param-head";
+
+    const label = document.createElement("span");
+    label.className = "dsp-param-label";
+    label.textContent = spec.label;
+
+    const value = document.createElement("span");
+    value.className = "dsp-param-value";
+
+    const slider = document.createElement("input");
+    slider.type = "range";
+    slider.min = String(spec.min);
+    slider.max = String(spec.max);
+    slider.step = String(spec.step);
+    slider.value = String(state.params[index] ?? spec.default);
+    value.textContent = formatParamValue(spec, Number(slider.value));
+    syncSliderFill(slider);
+
+    slider.addEventListener("input", () => {
+      const next = Number(slider.value);
+      value.textContent = formatParamValue(spec, next);
+      syncSliderFill(slider);
+      queueDspParam(slot, index, next);
+    });
+
+    head.append(label, value);
+    row.append(head, slider);
+    dspParamsList.appendChild(row);
+  });
+
+  dspParamsModal.classList.remove("hidden");
+}
+
+function closeDspParams() {
+  dspParamsModal.classList.add("hidden");
+  dspParamsSlot = -1;
+}
+
+// Slider moves fire hundreds of events per second; the engine gets one call per
+// (slot, parameter) per animation frame, the same coalescing the rest of the UI
+// uses. The local state is updated right away so the rack row follows the knob.
+const pendingDspParams = new Map();
+let dspParamFrame = 0;
+
+function queueDspParam(slot, index, value) {
+  pendingDspParams.set(`${slot}:${index}`, { slot, index, value });
+  if (dspParamFrame) return;
+  dspParamFrame = requestAnimationFrame(async () => {
+    dspParamFrame = 0;
+    const entries = [...pendingDspParams.values()];
+    pendingDspParams.clear();
+    for (const entry of entries) {
+      try {
+        await invoke("set_dsp_param", entry);
+      } catch (err) {
+        setStatus("error", `Parameter change failed: ${err}`);
+      }
+    }
+    for (const entry of entries) {
+      const state = dspStatus.slots[entry.slot];
+      if (state) state.params[entry.index] = entry.value;
+    }
+    renderDsp();
+    saveDspRack();
+  });
+}
+
+// --- Rack actions ----------------------------------------------------------
+
+/** Master switch. The card is off by default, and off is a bit-exact bypass. */
+async function applyDspEnabled() {
+  const enabled = dspEnabled.checked;
+  // Optimistic: the rack appears/disappears immediately, the engine confirms.
+  dspStatus.enabled = enabled;
+  renderDsp();
+  try {
+    await invoke("set_dsp_enabled", { enabled });
+    await refreshDspStatus();
+  } catch (err) {
+    setStatus("error", `DSP switch failed: ${err}`);
+    await refreshDspStatus();
+  }
+}
+
+function addDspSlot() {
+  if (slotDrag?.active || visibleDspSlots >= DSP_MAX_SLOTS) return;
+  visibleDspSlots += 1;
+  renderDsp();
+}
+
+/** Collapses the last row of the rack (it has to be the empty one). */
+function removeEmptyDspSlot(index) {
+  if (index !== visibleDspSlots - 1 || visibleDspSlots <= 1) return;
+  visibleDspSlots -= 1;
+  renderDsp();
+}
+
+async function removeDsp(slot) {
+  try {
+    await invoke("remove_dsp", { slot });
+    if (dspParamsSlot === slot) closeDspParams();
+    await refreshDspStatus();
+    saveDspRack();
+  } catch (err) {
+    setStatus("error", `Remove effect failed: ${err}`);
+  }
+}
+
+async function moveDsp(from, to) {
+  try {
+    await invoke("move_dsp", { from, to });
+    if (dspParamsSlot === from) dspParamsSlot = to;
+    else if (dspParamsSlot === to) dspParamsSlot = from;
+    await refreshDspStatus();
+    saveDspRack();
+  } catch (err) {
+    setStatus("error", `Move failed: ${err}`);
+  }
+}
+
+let dspStatusInFlight = false;
+
+/** Pulls the catalog + rack from the engine and redraws. */
+async function refreshDspStatus() {
+  if (dspStatusInFlight) return;
+  dspStatusInFlight = true;
+  try {
+    dspStatus = await invoke("dsp_status");
+    // The parameter window follows the engine: an effect that disappeared (a
+    // preset load, a removal elsewhere) closes it.
+    if (dspParamsSlot >= 0 && !dspStatus.slots[dspParamsSlot]) {
+      closeDspParams();
+    }
+    renderDsp();
+  } catch (err) {
+    // Transient while the engine starts; keep the last known state.
+  } finally {
+    dspStatusInFlight = false;
+  }
+}
+
+// --- Remembering the rack --------------------------------------------------
+//
+// The rack itself survives a restart, the master switch does not: the card
+// always comes up off. Presets are the shareable version of the same thing.
+
+function rackSnapshot() {
+  return dspStatus.slots
+    .map((slot, index) => (slot ? { slot: index, kind: slot.kind, params: slot.params } : null))
+    .filter(Boolean);
+}
+
+/** Coalesced write: a slider drag would otherwise hit localStorage 60x a second. */
+let saveRackTimer = 0;
+
+function saveDspRack() {
+  if (saveRackTimer) return;
+  saveRackTimer = setTimeout(() => {
+    saveRackTimer = 0;
+    try {
+      localStorage.setItem(DSP_RACK_KEY, JSON.stringify(rackSnapshot()));
+    } catch {
+      // Preferences are a convenience; ignore storage failures.
+    }
+  }, 300);
+}
+
+/** Replays the saved rack into the engine (the effects stay switched off). */
+async function restoreDspRack() {
+  let saved = [];
+  try {
+    saved = JSON.parse(localStorage.getItem(DSP_RACK_KEY) || "[]");
+  } catch {
+    saved = [];
+  }
+  if (!Array.isArray(saved)) return;
+  for (const entry of saved) {
+    if (!entry || typeof entry.slot !== "number" || typeof entry.kind !== "string") continue;
+    try {
+      await invoke("load_dsp", { slot: entry.slot, kind: entry.kind });
+      const params = Array.isArray(entry.params) ? entry.params : [];
+      for (let index = 0; index < params.length; index++) {
+        await invoke("set_dsp_param", { slot: entry.slot, index, value: params[index] });
+      }
+      visibleDspSlots = Math.max(visibleDspSlots, entry.slot + 1);
+    } catch {
+      // An effect this build no longer knows is simply skipped.
+    }
+  }
 }
 
 // The track is drawn with a gradient that follows the value (see styles.css).
@@ -335,40 +1044,28 @@ function syncSliderFill(slider) {
   slider.style.setProperty("--fill", `${percent.toFixed(2)}%`);
 }
 
-// Sliders fire hundreds of events per second while dragging. Sending one IPC
-// call per event floods the webview and the audio thread's parameter store, so
-// only the latest value per parameter is sent once per animation frame.
-const pendingParams = new Map();
-let paramFrame = 0;
-
-function queueParam(command, args) {
-  pendingParams.set(command, args);
-  if (paramFrame) return;
-  paramFrame = requestAnimationFrame(async () => {
-    paramFrame = 0;
-    const entries = [...pendingParams.entries()];
-    pendingParams.clear();
-    for (const [cmd, payload] of entries) {
-      try {
-        await invoke(cmd, payload);
-      } catch (err) {
-        setStatus("error", `${cmd} failed: ${err}`);
-      }
-    }
-  });
-}
+// Slider moves are coalesced per parameter in `queueDspParam`; nothing else in
+// the window streams values continuously.
 
 startBtn.addEventListener("click", start);
 stopBtn.addEventListener("click", stop);
 refreshBtn.addEventListener("click", refreshDevices);
-inputSelect.addEventListener("change", savePrefs);
+inputSelect.addEventListener("change", () => {
+  savePrefs();
+  // The mic test bar follows the newly selected device immediately.
+  syncMicPreview();
+});
+micTestEnabledEl.addEventListener("change", applyMicTest);
 monitorSelect.addEventListener("change", () => applyMonitor(true));
 cableSelect.addEventListener("change", savePrefs);
 monitorEnabled.addEventListener("change", () => applyMonitor(true));
-pitchEnabled.addEventListener("change", applyPitch);
-denoiseEnabled.addEventListener("change", applyDenoise);
-pitchSlider.addEventListener("input", applyPitch);
-denoiseSlider.addEventListener("input", applyDenoise);
+dspEnabled.addEventListener("change", applyDspEnabled);
+dspAddSlotBtn.addEventListener("click", addDspSlot);
+dspPickerClose.addEventListener("click", () => dspPickerModal.classList.add("hidden"));
+dspParamsClose.addEventListener("click", closeDspParams);
+dspParamsRemove.addEventListener("click", () => {
+  if (dspParamsSlot >= 0) removeDsp(dspParamsSlot);
+});
 vstLoadBtn.addEventListener("click", loadVst);
 vstAddSlotBtn.addEventListener("click", addSlot);
 
@@ -500,11 +1197,8 @@ function renderVstSlots() {
 
       row.tabIndex = 0;
       row.title = "Drag to another slot, or press Alt+↑/↓";
-      row.addEventListener("pointerdown", (event) => onSlotPointerDown(event, index));
-      row.addEventListener("pointermove", onSlotPointerMove);
-      row.addEventListener("pointerup", onSlotPointerUp);
-      row.addEventListener("pointercancel", onSlotPointerCancel);
-      row.addEventListener("keydown", (event) => onSlotKeydown(event, index));
+      row.addEventListener("keydown", (event) => onSlotKeydown(event, index, moveVst));
+      bindSlotDrag(row, index, { container: vstSlots, onMove: moveVst });
     } else {
       const addBtn = document.createElement("button");
       addBtn.className = "btn vst-add-btn";
@@ -558,15 +1252,30 @@ const SLOT_DRAG_THRESHOLD = 5;
 
 let slotDrag = null;
 
-function onSlotPointerDown(event, from) {
+/// Wires the drag gesture of one rack row.
+///
+/// `target.container` is the rack element (only `.vst-slot` rows inside it are
+/// drop targets, which is what keeps the two racks apart) and
+/// `target.onMove(from, to)` performs the move.
+function bindSlotDrag(row, index, target) {
+  row.addEventListener("pointerdown", (event) => onSlotPointerDown(event, index, target));
+  row.addEventListener("pointermove", onSlotPointerMove);
+  row.addEventListener("pointerup", onSlotPointerUp);
+  row.addEventListener("pointercancel", onSlotPointerCancel);
+}
+
+function onSlotPointerDown(event, from, target) {
   if (event.button !== 0) return;
-  // Open / × must keep working, and a click on them must not start a drag.
+  // Open / × / Controls must keep working, and a click on them must not start
+  // a drag.
   if (event.target.closest("button")) return;
 
   const row = event.currentTarget;
   slotDrag = {
     from,
     row,
+    container: target.container,
+    onMove: target.onMove,
     pointerId: event.pointerId,
     startX: event.clientX,
     startY: event.clientY,
@@ -610,7 +1319,7 @@ function onSlotPointerUp(event) {
   finishSlotDrag(drag);
 
   if (wasActive && target !== null && target !== drag.from) {
-    moveVst(drag.from, target);
+    drag.onMove(drag.from, target);
   }
 }
 
@@ -645,11 +1354,12 @@ function highlightSlotUnder(drag, x, y) {
   // The ghost has `pointer-events: none`, so this hits the row below it.
   const element = document.elementFromPoint(x, y);
   const row = element?.closest(".vst-slot") ?? null;
-  const target = row && vstSlots.contains(row) ? Number(row.dataset.slot) : null;
+  const target =
+    row && drag.container.contains(row) ? Number(row.dataset.slot) : null;
   if (target === drag.target) return;
 
   drag.target = target;
-  vstSlots
+  drag.container
     .querySelectorAll(".is-drop-target")
     .forEach((node) => node.classList.remove("is-drop-target"));
   if (target !== null && target !== drag.from) row.classList.add("is-drop-target");
@@ -662,12 +1372,12 @@ function finishSlotDrag(drag) {
   drag.ghost = null;
   drag.row.classList.remove("is-dragging");
   document.body.classList.remove("slot-dragging");
-  vstSlots
+  drag.container
     .querySelectorAll(".is-drop-target")
     .forEach((node) => node.classList.remove("is-drop-target"));
 }
 
-function onSlotKeydown(event, index) {
+function onSlotKeydown(event, index, onMove) {
   if (!event.altKey) return;
   const delta = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
   if (delta === 0) return;
@@ -675,7 +1385,7 @@ function onSlotKeydown(event, index) {
   // Moving down past the last row grows the rack: the chain just gets longer.
   if (target < 0 || target >= MAX_SLOTS) return;
   event.preventDefault();
-  moveVst(index, target);
+  onMove(index, target);
 }
 
 async function moveVst(from, to) {
@@ -964,9 +1674,14 @@ let pendingPresetDelete = null;
 
 function presetMeta(preset) {
   const plugins = preset.slot_count;
-  const parts = [
-    plugins === 0 ? "voice only" : `${plugins} plugin${plugins === 1 ? "" : "s"}`,
-  ];
+  const effects = preset.dsp_count ?? 0;
+  const parts = [];
+  parts.push(
+    plugins === 0 ? "no plugins" : `${plugins} plugin${plugins === 1 ? "" : "s"}`,
+  );
+  if (effects > 0) {
+    parts.push(`${effects} effect${effects === 1 ? "" : "s"}`);
+  }
   if (preset.modified) {
     parts.push(
       new Date(preset.modified).toLocaleDateString(undefined, {
@@ -1082,15 +1797,10 @@ async function savePreset() {
   presetSaveBtn.disabled = true;
   presetSaveBtn.textContent = "Saving…";
   try {
-    // The switches and sliders are the source of truth for the voice section:
-    // the engine knows the values, but not whether an effect is enabled.
-    const saved = await invoke("save_preset", {
-      name,
-      pitchEnabled: pitchEnabled.checked,
-      pitchSemitones: Number(pitchSlider.value),
-      denoiseEnabled: denoiseEnabled.checked,
-      denoiseIntensity: Number(denoiseSlider.value) / 100,
-    });
+    // The engine holds the built-in chain itself (it is the desired state the
+    // window has been writing to all along), so the preset is captured there -
+    // no values have to be passed in from the DOM.
+    const saved = await invoke("save_preset", { name });
     activePreset = saved.name;
     presetName.value = saved.name;
     await refreshPresets();
@@ -1112,19 +1822,14 @@ async function loadPreset(name) {
     const result = await invoke("load_preset", { name });
     const preset = result.preset;
 
-    // Rust already applied the voice settings; mirror them in the controls so
-    // the switches match what is being heard.
-    pitchEnabled.checked = Boolean(preset.pitch_enabled);
-    pitchSlider.value = String(Math.round(preset.pitch_semitones));
-    applyPitch();
-    denoiseEnabled.checked = Boolean(preset.denoise_enabled);
-    denoiseSlider.value = String(Math.round(preset.denoise_intensity * 100));
-    applyDenoise();
-
+    // Rust already applied the built-in chain and the plugin rack; pull both
+    // back so the window matches what is being heard.
     activePreset = preset.name;
     presetName.value = preset.name;
     renderPresets();
+    await refreshDspStatus();
     await refreshVstStatus();
+    saveDspRack();
 
     const warnings = result.warnings ?? [];
     if (warnings.length === 0) {
@@ -1234,29 +1939,47 @@ vstModalClose.addEventListener("click", () => vstModal.classList.add("hidden"));
 vstSearch.addEventListener("input", () => {
   renderVstModal(scanning ? scanState.list : scannedPlugins);
 });
-// Escape closes the picker, like every other dialog.
+// Escape closes any dialog, like every other window.
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !vstModal.classList.contains("hidden")) {
-    vstModal.classList.add("hidden");
+  if (event.key !== "Escape") return;
+  for (const modal of [vstModal, dspPickerModal, dspParamsModal]) {
+    modal.classList.add("hidden");
   }
+  dspParamsSlot = -1;
 });
 
 async function init() {
   loadScanListener();
   loadTrayListeners();
   loadWindowAnimationListeners();
+  // The mic test bar runs on its own clock: it polls the engine and animates
+  // the level independently of the once-a-second stats refresh.
+  requestAnimationFrame(drawMicMeter);
   // Restore "hear myself" before the devices are rendered: `refreshDevices`
   // pushes the value to the engine.
   const prefs = loadPrefs();
   monitorEnabled.checked = prefs.monitorOn !== false;
+  // The mic test is off unless it was left on: measuring all the time is exactly
+  // what the switch exists to avoid.
+  micTestEnabled = prefs.micTestOn === true;
+  micTestEnabledEl.checked = micTestEnabled;
+  if (micTestEnabled) {
+    micMeter.title = "Live level of the selected microphone";
+    renderMicLabel("—", "idle");
+  } else {
+    resetMicMeter();
+  }
   await refreshDevices();
+  // The built-in rack comes back from local storage, but the master switch
+  // always starts off - the card is off by default, every time.
+  await restoreDspRack();
+  await refreshDspStatus();
   await refreshVstStatus();
   await refreshPresets();
   refreshStats();
-  applyPitch();
-  applyDenoise();
   setStatus("", "stopped");
   setInterval(refreshVstStatus, 1500);
+  setInterval(refreshDspStatus, 1500);
   setInterval(refreshStats, 1000);
 }
 

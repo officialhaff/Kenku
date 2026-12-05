@@ -1,10 +1,16 @@
-//! User presets: a named snapshot of the voice settings and the plugin rack.
+//! User presets: a named snapshot of the built-in effect chain and the plugin
+//! rack.
 //!
 //! A preset remembers what the app would otherwise only know per slot: the
-//! pitch/noise-reduction settings and, for every occupied slot, the plugin path
-//! together with its parameter values (the normalized `f32`s of the VST2
-//! parameter API - the same numbers `vst_state` stores per slot). Loading a
-//! preset re-creates the chain, so a chain can be recalled after a restart.
+//! built-in DSP chain (`audio/dsp.rs`) and, for every occupied VST slot, the
+//! plugin path together with its parameter values (the normalized `f32`s of the
+//! VST2 parameter API - the same numbers `vst_state` stores per slot). Loading a
+//! preset re-creates both chains, so a setup can be recalled after a restart.
+//!
+//! Version 1 stored the two built-in effects as global switches
+//! (`pitch_enabled`/`pitch_semitones`, `denoise_enabled`/`denoise_intensity`).
+//! Those fields are still read - [`Preset::dsp_state`] turns them into the two
+//! effects they used to be - so an old preset keeps sounding the way it did.
 //!
 //! One JSON file per preset lives in `%LOCALAPPDATA%\kenku\presets`. The file
 //! name is a sanitized form of the preset name plus a short hash of it, so a
@@ -18,10 +24,14 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
+use super::dsp::{DspSlot, DspState};
+use super::effects::EffectKind;
 use super::vst_state::fnv1a;
 
 /// Layout version of the JSON file, so a future format can migrate older files.
-pub const PRESET_VERSION: u32 = 1;
+///
+/// 2 added the built-in effect chain (`dsp_enabled`, `dsp_slots`).
+pub const PRESET_VERSION: u32 = 2;
 /// Longest preset name accepted; the UI limits its input to the same number.
 pub const MAX_NAME_CHARS: usize = 64;
 /// A preset is a small JSON file; anything bigger is not one of ours.
@@ -41,12 +51,33 @@ pub struct PresetSlot {
     pub params: Vec<f32>,
 }
 
-/// A whole voice setup: the built-in effects plus the plugin rack.
+/// One occupied slot of the built-in chain: which effect sits where, and with
+/// what values (indexed like the effect's parameter table).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PresetDspSlot {
+    pub slot: usize,
+    pub kind: EffectKind,
+    #[serde(default)]
+    pub params: Vec<f32>,
+}
+
+/// A whole setup: the built-in effect chain plus the plugin rack.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Preset {
     #[serde(default = "default_version")]
     pub version: u32,
     pub name: String,
+    /// Master switch of the built-in chain.
+    #[serde(default)]
+    pub dsp_enabled: bool,
+    /// Occupied built-in slots, in any order (the index inside is what counts).
+    #[serde(default)]
+    pub dsp_slots: Vec<PresetDspSlot>,
+    #[serde(default)]
+    pub slots: Vec<PresetSlot>,
+    // --- Version 1 voice settings, read for migration only ----------------
+    // A preset written by an older version has no `dsp_slots`; these two pairs
+    // describe the effects it used to switch globally.
     #[serde(default)]
     pub pitch_enabled: bool,
     #[serde(default)]
@@ -55,8 +86,45 @@ pub struct Preset {
     pub denoise_enabled: bool,
     #[serde(default)]
     pub denoise_intensity: f32,
-    #[serde(default)]
-    pub slots: Vec<PresetSlot>,
+}
+
+impl Preset {
+    /// The built-in chain this preset describes.
+    ///
+    /// A version 1 preset has no `dsp_slots`; its pitch / noise-reduction
+    /// switches become the two effects they used to be. The old pipeline ran
+    /// the denoiser first, so it lands in slot 0 and the pitch shifter in slot 1.
+    pub fn dsp_state(&self) -> DspState {
+        let mut state = DspState::new();
+        state.enabled = self.dsp_enabled;
+        for entry in &self.dsp_slots {
+            let _ = state.load_slot(
+                entry.slot,
+                DspSlot {
+                    kind: entry.kind,
+                    params: entry.params.clone(),
+                },
+            );
+        }
+        if self.dsp_slots.is_empty() && !self.dsp_enabled {
+            // Legacy preset: rebuild the two switches it had.
+            if self.denoise_enabled && self.denoise_intensity > 0.0 {
+                let kind = EffectKind::NoiseReduction;
+                let mut params = kind.defaults();
+                params[0] = self.denoise_intensity;
+                let _ = state.load_slot(0, DspSlot { kind, params });
+            }
+            if self.pitch_enabled && self.pitch_semitones.abs() > 1e-4 {
+                let kind = EffectKind::PitchShift;
+                let mut params = kind.defaults();
+                params[0] = self.pitch_semitones;
+                let slot = usize::from(state.slots[0].is_some());
+                let _ = state.load_slot(slot, DspSlot { kind, params });
+            }
+            state.enabled = state.any_effect();
+        }
+        state
+    }
 }
 
 fn default_version() -> u32 {
@@ -69,6 +137,8 @@ fn default_version() -> u32 {
 pub struct PresetSummary {
     pub name: String,
     pub slot_count: usize,
+    /// Effects in the built-in DSP chain.
+    pub dsp_count: usize,
     /// Plugin names, in slot order (used for the row's tooltip).
     pub plugins: Vec<String>,
     /// Last write time in milliseconds since the UNIX epoch (0 when unknown).
@@ -178,6 +248,7 @@ fn summary(preset: &Preset, modified: u64) -> PresetSummary {
     PresetSummary {
         name: preset.name.clone(),
         slot_count: preset.slots.len(),
+        dsp_count: preset.dsp_state().occupied_count(),
         plugins,
         modified,
     }
@@ -289,10 +360,19 @@ mod tests {
         Preset {
             version: PRESET_VERSION,
             name: name.to_string(),
-            pitch_enabled: true,
-            pitch_semitones: -4.0,
-            denoise_enabled: true,
-            denoise_intensity: 0.35,
+            dsp_enabled: true,
+            dsp_slots: vec![
+                PresetDspSlot {
+                    slot: 0,
+                    kind: EffectKind::NoiseReduction,
+                    params: vec![0.35],
+                },
+                PresetDspSlot {
+                    slot: 2,
+                    kind: EffectKind::PitchShift,
+                    params: vec![-4.0],
+                },
+            ],
             slots: vec![
                 PresetSlot {
                     slot: 0,
@@ -307,6 +387,10 @@ mod tests {
                     params: vec![0.5],
                 },
             ],
+            pitch_enabled: false,
+            pitch_semitones: 0.0,
+            denoise_enabled: false,
+            denoise_intensity: 0.0,
         }
     }
 
@@ -317,6 +401,7 @@ mod tests {
         let summary = save_in(&dir, &sample("Demon")).expect("preset written");
         assert_eq!(summary.name, "Demon");
         assert_eq!(summary.slot_count, 2);
+        assert_eq!(summary.dsp_count, 2);
         assert_eq!(
             summary.plugins,
             vec!["TDR Nova".to_string(), "ValhallaSupermassive".to_string()],
@@ -331,15 +416,57 @@ mod tests {
         assert_eq!(loaded.slots.len(), 2);
         assert_eq!(loaded.slots[1].path, r"C:\VST\TDR Nova.dll");
         assert_eq!(loaded.slots[0].params, vec![0.1, 0.9]);
-        assert!(loaded.pitch_enabled);
-        assert_eq!(loaded.pitch_semitones, -4.0);
-        assert_eq!(loaded.denoise_intensity, 0.35);
+
+        // The built-in chain comes back with its effects and values.
+        let dsp = loaded.dsp_state();
+        assert!(dsp.enabled);
+        assert_eq!(dsp.occupied_count(), 2);
+        assert_eq!(
+            dsp.slots[0].as_ref().unwrap().kind,
+            EffectKind::NoiseReduction
+        );
+        assert_eq!(dsp.slots[2].as_ref().unwrap().kind, EffectKind::PitchShift);
+        assert_eq!(dsp.slots[2].as_ref().unwrap().params[0], -4.0);
 
         delete_in(&dir, "Demon").expect("preset deleted");
         assert!(list_in(&dir).is_empty());
         assert!(load_in(&dir, "Demon").is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A version 1 preset has no chain, only the two global switches. Loading it
+    /// must rebuild exactly those two effects, in the old processing order.
+    #[test]
+    fn an_old_preset_migrates_to_the_dsp_chain() {
+        let legacy: Preset = serde_json::from_str(
+            r#"{"version":1,"name":"Old","pitch_enabled":true,"pitch_semitones":-3.0,
+                "denoise_enabled":true,"denoise_intensity":0.5,"slots":[]}"#,
+        )
+        .expect("legacy preset parses");
+
+        let dsp = legacy.dsp_state();
+        assert!(dsp.enabled, "the migrated chain is switched on");
+        assert_eq!(dsp.occupied_count(), 2);
+        assert_eq!(
+            dsp.slots[0].as_ref().unwrap().kind,
+            EffectKind::NoiseReduction,
+            "the denoiser ran first in the old pipeline"
+        );
+        assert_eq!(dsp.slots[0].as_ref().unwrap().params[0], 0.5);
+        assert_eq!(dsp.slots[1].as_ref().unwrap().kind, EffectKind::PitchShift);
+        assert_eq!(dsp.slots[1].as_ref().unwrap().params[0], -3.0);
+    }
+
+    /// A version 1 preset with both switches off must not switch the new chain
+    /// on behind the user's back.
+    #[test]
+    fn an_old_preset_with_nothing_enabled_stays_off() {
+        let legacy: Preset = serde_json::from_str(r#"{"version":1,"name":"Quiet"}"#)
+            .expect("legacy preset parses");
+        let dsp = legacy.dsp_state();
+        assert!(!dsp.enabled);
+        assert_eq!(dsp.occupied_count(), 0);
     }
 
     /// Saving a name that already exists updates that preset - and its file -

@@ -43,10 +43,15 @@ glitches that the previous version had:
    scanning cannot run foreign code (Waves/Arturia/iLok-wrapped plugins can hang
    or pop dialogs when loaded outside a DAW) and a folder of ~80 plugins is
    scanned in tens of milliseconds. Progress is streamed to the UI per file.
-8. **Built-in effects can be switched off completely.** The pitch shifter and the
-   noise reduction each have a switch; off means the neutral parameter value,
-   which makes the Rust side take a bit-exact bypass path (no copies, no DSP, and
-   the denoiser's neural model is not even allocated).
+8. **The built-in effects are a rack of their own, and off by default.** The
+   "DSP effects" card holds a chain of compiled-in effects in slots
+   (`audio/dsp.rs`, effects themselves in `audio/effects.rs`), modelled on the VST
+   rack: an empty slot opens a picker of square tiles, an occupied one opens a
+   window with that effect's knobs (the sliders are generated from the parameter
+   table in Rust), and dragging a slot reorders the chain. The card starts every
+   session switched off, and off is a bit-exact bypass: the worker does not even
+   copy the block, and no effect (not the denoiser's neural model) is ever
+   allocated while it is off.
 9. **One thread owns every plugin.** In the host process, plugin creation,
    `resume`, editor calls, `suspend` and destruction all run on the GUI thread
    (which also pumps the Win32 message queue); only `process()` runs on the audio
@@ -131,7 +136,8 @@ the plugin chain is reloaded from the saved paths.
 | Path | Contents |
 | --- | --- |
 | `src-tauri/src/audio/engine.rs` | stream setup, worker thread, jitter buffer, drift correction |
-| `src-tauri/src/audio/effects.rs` | noise reduction (`nnnoiseless`) and pitch shifting, per channel, 1:1 |
+| `src-tauri/src/audio/effects.rs` | the built-in effects (pitch, noise reduction, tone, gate, limiter, ring mod, echo, reverb), all 1:1 per channel |
+| `src-tauri/src/audio/dsp.rs` | the built-in effect chain: slots, parameters, presets, the UI status |
 | `src-tauri/src/audio/host.rs` | out-of-process VST host manager (spawn, commands, status) |
 | `src-tauri/src/audio/pe.rs` | PE export reader used by the plugin scanner |
 | `src-tauri/src/audio/preset.rs` | named presets on disk (voice settings + the whole rack with its parameters) |
@@ -154,8 +160,18 @@ the plugin chain is reloaded from the saved paths.
   the device refresh, so the controls stay reachable while a card scrolls away.
 * **Audio routing** - microphone, monitor with the *Hear myself* switch, the
   virtual output for Discord/OBS, and the buffer size.
-* **Voice** - pitch shift and noise reduction, each with its own switch and a
-  live value.
+* **DSP effects** - a rack of built-in effects with one master switch, which is
+  **off by default**. Switching it on reveals the slots; an empty slot opens a
+  picker of square tiles (one per compiled-in effect), an occupied one opens the
+  window with that effect's knobs, and `Controls`/a click on the row brings it
+  back. Slots are numbered `#1`..`#10` like the plugin rack, can be dragged onto
+  each other (or moved with `Alt`+`↑`/`↓`), and the whole rack comes back on the
+  next start - the switch does not, the card always starts off. The effects are
+  pitch shift, two noise reducers (RNNoise and DeepFilterNet3), noise gate,
+  limiter, tone/EQ, ring mod, echo and reverb; the row shows the current values
+  and the header the number of effects and the latency they add. An effect that
+  needs a specific sample rate (DeepFilterNet3 only works at 48 kHz) says so in
+  its row and in its window instead of silently doing nothing.
 * **VST plugins** - the rack is a **dynamic list**: only the slots that hold a
   plugin (plus the empty rows the user added) are drawn, so a two-plugin chain is
   two rows instead of ten empty ones. Rows are numbered `#1`..`#10` (the wire
@@ -174,12 +190,15 @@ the plugin chain is reloaded from the saved paths.
   settings, and a move copies the snapshot from the source slot to the target one
   (the same files bring the rack back after a host crash or an app restart).
 * **Presets** - name the current chain and press `Save` (or `Enter`) to keep the
-  voice settings plus every plugin slot with its parameters. A click on a saved
+  built-in effect chain (which effects, in which slots, with which values) plus
+  every plugin slot with its parameters. A click on a saved
   preset loads it, `×` deletes it - the delete button asks for a second click
   instead of opening a dialog - and the active preset stays highlighted. The
   files are plain JSON in `%LOCALAPPDATA%\kenku\presets`, so a preset can be
   copied to another machine or removed by hand; deleting it in the app removes
-  the file.
+  the file. A preset saved by an older version (which knew only the two global
+  "pitch" and "noise reduction" switches) still loads: those two become the
+  effects they used to be, in the order the old pipeline ran them.
 * The right column carries live latency, xrun, rate and sink statistics, the
   cable level and the CPU/RAM of both processes.
 * **Tray** - closing or minimizing the window only hides it: the app, and with it
@@ -318,7 +337,7 @@ only - the workflow re-stamps the tag either way.
 | WebView2 runtime | installer downloads it when missing | preinstalled on Windows 11 and on any Windows 10 with Edge |
 | Visual C++ redistributable | not needed | the exe only imports the OS UCRT (`api-ms-win-crt-runtime-l1-1-0.dll`) |
 | `kenku-vst-host.exe` | yes (`externalBin`) | same folder as `kenku.exe` |
-| Denoiser model | yes | `nnnoiseless` embeds `weights.rnn` (~85 KB) at compile time |
+| Denoiser models | yes | `nnnoiseless` embeds `weights.rnn` (~85 KB) and `dfn3_rs` embeds the DeepFilterNet3 weights (5.3 MB) at compile time |
 | VST2 plugins | no | the user picks a folder to scan; without plugins it is a plain voice changer |
 | VB-Cable / VoiceMeeter | no | only for routing the voice into Discord/OBS; everything else works without it |
 | Internet | only for the first bundle | the bundler downloads NSIS and WiX once |
@@ -351,6 +370,18 @@ glitches measurable instead of guesswork.
 
 * Only **VST2** plugins (`.dll` exporting `VSTPluginMain`) can be hosted; VST3
   plugins are not supported by the `vst` crate.
-* Pitch shifting is a time-domain shifter (two crossfaded delay-line heads) and
-  adds roughly half a window of latency (~21 ms) while it is enabled.
+* The built-in **pitch shift** is a time-domain shifter (two crossfaded delay-line
+  heads) and adds roughly half a window of latency (~21 ms) while it is in the
+  chain; **noise reduction** adds one 480-sample frame (RNNoise) or 1440 samples
+  (DeepFilterNet3, 30 ms). All of them report their share through `dsp_status`,
+  and the latency in the side panel includes it. Tone, gate, limiter, ring mod,
+  echo and reverb are delay free (the echo's dry path is untouched).
+* **DeepFilterNet3** (`dfn3_rs`, see `DFN-DENOISE-REPORT.md`) is pure Rust with the
+  model compiled in (+5.3 MB to the binaries) and is a second, stronger denoiser
+  next to RNNoise; it needs a 48 kHz pipeline and at any other rate passes the
+  voice through untouched, which the UI spells out.
+* A new built-in effect is one enum variant, one parameter table and one
+  `DspEffect` implementation in `audio/effects.rs` - the chain, the picker, the
+  sliders (generated from `ParamSpec`) and the presets pick it up without further
+  changes.
 

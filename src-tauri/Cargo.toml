@@ -1,6 +1,6 @@
 [package]
 name = "kenku"
-version = "0.7.0"
+version = "0.9.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -34,9 +34,6 @@ cpal = "0.18"
 
 # --- Realtime-safe concurrency (audio thread) ---
 rtrb = "0.4"
-triple_buffer = "9"
-arc-swap = "1"
-basedrop = "0.1"
 parking_lot = "0.12"
 
 # --- DSP / built-in effects ---
@@ -44,6 +41,14 @@ dasp_sample = "0.11"
 rubato = "5"
 realfft = "3"
 nnnoiseless = "0.5"
+# DeepFilterNet3 (see `DFN-DENOISE-REPORT.md`): the second, stronger denoiser.
+# It is pinned exactly because 0.1.x is young and the embedded model is part of
+# the crate, so a patch release can change the sound.
+dfn3_rs = "=0.1.2"
+# Second order filters (tone control) and a Freeverb-style reverb for the
+# built-in DSP chain (`audio/effects.rs`). Both are small, pure-Rust and MIT.
+biquad = "0.6"
+freeverb = "0.2"
 
 # --- VST hosting (VST2 ready; VST3 raw bindings later) ---
 vst = "0.4"

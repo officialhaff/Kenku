@@ -272,3 +272,58 @@ fn starting_without_any_destination_is_rejected() {
         .expect_err("starting without a destination must fail");
     assert!(err.contains("destination"), "unexpected error: {err}");
 }
+
+/// The microphone bar under the input picker has to work *before* the pipeline
+/// is started, and it must never keep the microphone once the pipeline needs it.
+#[test]
+fn microphone_preview_meters_the_input_without_the_pipeline() {
+    let _serial = exclusive();
+    let Some(fx) = fixture() else {
+        eprintln!("skipping: set KENKU_TEST_INPUT/MONITOR/CABLE");
+        return;
+    };
+
+    let engine = AudioEngine::new();
+    assert_eq!(engine.mic_level(), None, "nothing is metering yet");
+
+    engine
+        .start_mic_monitor(&fx.input)
+        .expect("open the preview capture");
+    // A fresh stream needs a period or two before it reports anything.
+    sleep(Duration::from_millis(400));
+    let level = engine.mic_level().expect("the preview must report a level");
+    println!("preview level: {level:.5}");
+
+    // Asking for the same device again keeps the open stream instead of
+    // reopening it (the bar would blink otherwise).
+    engine
+        .start_mic_monitor(&fx.input)
+        .expect("the same device must be reused");
+
+    // The pipeline owns the microphone while it runs: `start` closes the
+    // preview first, and the bar keeps working from the capture level.
+    engine
+        .start(&fx.input, Some(&fx.monitor), None, 256)
+        .expect("start with a monitor");
+    sleep(Duration::from_millis(500));
+    assert!(
+        engine.mic_level().is_some(),
+        "the bar must keep working while the pipeline runs"
+    );
+
+    engine.stop().expect("stop");
+    assert_eq!(
+        engine.mic_level(),
+        None,
+        "the preview closes with the pipeline and is not reopened by itself"
+    );
+
+    // A device that does not exist is an error, not a silently dead meter.
+    assert!(
+        engine
+            .start_mic_monitor("kenku: no such microphone")
+            .is_err(),
+        "an unknown device must be reported"
+    );
+    engine.stop_mic_monitor();
+}

@@ -39,10 +39,38 @@
             <h2 class="card-title">Audio routing</h2>
           </div>
 
-          <label class="field">
-            <span class="field-label">Input · microphone</span>
+          <div class="field">
+            <label class="field-label" for="input-device">Input · microphone</label>
             <select id="input-device"></select>
-          </label>
+            <!-- "Mic test": a level bar that only the switch arms. While it is
+                 off nothing measures the microphone (no preview stream, no
+                 recording LED, no blinking bar) - which is what most of the
+                 time is wanted. -->
+            <div class="mic-test">
+              <label class="switch" title="Show the microphone level (opens the microphone while on)">
+                <input type="checkbox" id="mic-test-enabled" />
+                <span class="switch-track"></span>
+                <span class="switch-label">Mic test</span>
+              </label>
+              <div
+                class="mic-meter is-off"
+                id="mic-meter"
+                role="meter"
+                aria-label="Microphone level"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                aria-valuenow="0"
+                aria-valuetext="off"
+                title="Turn the microphone test on to see its level"
+              >
+                <div class="mic-meter-track">
+                  <div class="mic-meter-fill" id="mic-meter-fill"></div>
+                  <span class="mic-meter-peak" id="mic-meter-peak"></span>
+                </div>
+                <span class="mic-meter-label" id="mic-meter-label">off</span>
+              </div>
+            </div>
+          </div>
 
           <label class="field">
             <span class="field-label">Monitor · headphones / speakers</span>
@@ -78,52 +106,47 @@
 
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">Voice</h2>
+            <h2 class="card-title">DSP effects</h2>
+            <span class="status" id="dsp-state" title="Built-in effect chain">
+              <span id="dsp-dot" class="status-dot"></span>
+              <span id="dsp-text">off</span>
+            </span>
           </div>
 
-          <div class="effects">
-            <div class="effect">
-              <div class="effect-head">
-                <label class="switch">
-                  <input type="checkbox" id="pitch-enabled" />
-                  <span class="switch-track"></span>
-                  <span class="switch-label">Pitch shift</span>
-                </label>
-                <span class="value off" id="pitch-value">off</span>
-              </div>
-              <label class="field effect-body" id="pitch-field" hidden>
-                <input
-                  type="range"
-                  id="pitch-slider"
-                  min="-12"
-                  max="12"
-                  step="1"
-                  value="0"
-                />
-              </label>
+          <div class="monitor-switch">
+            <label class="switch">
+              <input type="checkbox" id="dsp-enabled" />
+              <span class="switch-track"></span>
+              <span class="switch-label">Enable DSP effects</span>
+            </label>
+            <span class="value off" id="dsp-value">off</span>
+          </div>
+
+          <div id="dsp-body" hidden>
+            <div id="dsp-slots" class="vst-slots"></div>
+
+            <div class="vst-rack-footer">
+              <button
+                id="dsp-add-slot"
+                class="btn vst-add-slot"
+                title="Add an empty slot (up to 10)"
+              >
+                + Add slot
+              </button>
+              <span id="dsp-slot-count" class="vst-slot-count">1 / 10 slots</span>
             </div>
 
-            <div class="effect">
-              <div class="effect-head">
-                <label class="switch">
-                  <input type="checkbox" id="denoise-enabled" />
-                  <span class="switch-track"></span>
-                  <span class="switch-label">Noise reduction</span>
-                </label>
-                <span class="value off" id="denoise-value">off</span>
-              </div>
-              <label class="field effect-body" id="denoise-field" hidden>
-                <input
-                  type="range"
-                  id="denoise-slider"
-                  min="0"
-                  max="100"
-                  step="1"
-                  value="0"
-                />
-              </label>
-            </div>
+            <p class="field-hint">
+              Click an empty slot to pick an effect, then <b>Controls</b> to open its
+              knobs. Drag a slot onto another one to reorder the chain (or focus it and
+              press <b>Alt</b>&nbsp;+&nbsp;<b>↑</b>/<b>↓</b>).
+            </p>
           </div>
+
+          <p class="field-hint" id="dsp-off-hint">
+            The built-in effects are off — the voice goes through untouched. Switch them
+            on to build a chain of effects.
+          </p>
         </section>
 
         <section class="card">
@@ -283,6 +306,38 @@
         </div>
 
         <div id="vst-modal-list" class="modal-list"></div>
+      </div>
+    </div>
+    <div id="dsp-picker-modal" class="modal-overlay hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <span class="modal-title" id="dsp-picker-title">Choose an effect</span>
+          <button id="dsp-picker-close" class="btn btn-ghost">Close</button>
+        </div>
+
+        <div id="dsp-picker" class="dsp-tiles"></div>
+
+        <p class="field-hint">
+          Every effect is a compiled-in DSP block: no plugin files, and no extra latency
+          unless the effect needs the lookahead.
+        </p>
+      </div>
+    </div>
+
+    <div id="dsp-params-modal" class="modal-overlay hidden">
+      <div class="modal">
+        <div class="modal-header">
+          <span class="modal-title" id="dsp-params-title">Effect</span>
+          <button id="dsp-params-close" class="btn btn-ghost">Close</button>
+        </div>
+
+        <p class="field-hint" id="dsp-params-description"></p>
+        <div id="dsp-params" class="dsp-params"></div>
+
+        <div class="modal-actions">
+          <button id="dsp-params-remove" class="btn btn-ghost">Remove effect</button>
+          <span class="modal-hint" id="dsp-params-hint"></span>
+        </div>
       </div>
     </div>
   </body>

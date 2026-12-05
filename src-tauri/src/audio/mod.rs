@@ -1,5 +1,6 @@
 pub mod capture;
 pub mod device;
+pub mod dsp;
 pub mod effects;
 pub mod engine;
 pub mod host;
@@ -49,16 +50,56 @@ pub fn stop(state: State<'_, AudioEngine>) -> Result<(), String> {
     state.stop()
 }
 
-/// Sets the pitch-shift amount in semitones (clamped to [-12, +12]).
+// --- Built-in DSP chain ------------------------------------------------------
+//
+// The "DSP effects" card is a rack of built-in effects, modelled on the VST one
+// below: a slot holds an effect, the picker fills a slot, and every effect
+// publishes the parameters it has (`dsp_status`). The whole stage is off by
+// default and takes a bit-exact bypass while it is.
+
+/// Turns the built-in effect chain on or off (off by default).
 #[tauri::command]
-pub fn set_pitch(state: State<'_, AudioEngine>, semitones: f32) -> Result<(), String> {
-    state.set_pitch(semitones)
+pub fn set_dsp_enabled(state: State<'_, AudioEngine>, enabled: bool) -> Result<(), String> {
+    state.set_dsp_enabled(enabled)
 }
 
-/// Sets the noise-reduction intensity in [0.0, 1.0].
+/// Puts a built-in effect into a slot (`kind` is the id from `dsp_status`).
 #[tauri::command]
-pub fn set_denoise(state: State<'_, AudioEngine>, intensity: f32) -> Result<(), String> {
-    state.set_denoise(intensity)
+pub fn load_dsp(state: State<'_, AudioEngine>, slot: usize, kind: String) -> Result<(), String> {
+    let parsed =
+        effects::EffectKind::parse(&kind).ok_or_else(|| format!("unknown effect: {kind}"))?;
+    state.load_dsp(slot, parsed)
+}
+
+/// Empties a slot.
+#[tauri::command]
+pub fn remove_dsp(state: State<'_, AudioEngine>, slot: usize) -> Result<(), String> {
+    state.remove_dsp(slot)
+}
+
+/// Moves an effect to another slot; an occupied destination swaps.
+#[tauri::command]
+pub fn move_dsp(state: State<'_, AudioEngine>, from: usize, to: usize) -> Result<(), String> {
+    state.move_dsp(from, to)
+}
+
+/// Sets one parameter of one slot (values are clamped by the effect's own
+/// range).
+#[tauri::command]
+pub fn set_dsp_param(
+    state: State<'_, AudioEngine>,
+    slot: usize,
+    index: usize,
+    value: f32,
+) -> Result<(), String> {
+    state.set_dsp_param(slot, index, value)
+}
+
+/// The effect catalog plus the current rack - the UI builds the picker and the
+/// sliders from this.
+#[tauri::command]
+pub fn dsp_status(state: State<'_, AudioEngine>) -> dsp::DspStatus {
+    state.dsp_status()
 }
 
 /// Turns local monitoring ("hear myself") on or off while the pipeline runs.
@@ -118,6 +159,37 @@ pub fn audio_stats(state: State<'_, AudioEngine>) -> AudioStats {
     state.audio_stats()
 }
 
+// --- Microphone level bar ----------------------------------------------------
+//
+// The bar under the input picker has to answer "is the microphone picking
+// anything up?" before the pipeline is started, so the window opens a preview
+// capture on the selected device (`start_mic_monitor`) and reads its level a
+// few dozen times a second (`mic_level`, 0.0 ..= 1.0). Once the pipeline runs
+// the preview is closed and the command reports the level of the real capture.
+
+/// Opens (or switches) the preview capture that feeds the microphone level bar.
+#[tauri::command]
+pub fn start_mic_monitor(
+    state: State<'_, AudioEngine>,
+    input_device: String,
+) -> Result<(), String> {
+    state.start_mic_monitor(&input_device)
+}
+
+/// Closes the preview capture (the pipeline started, the window went to the
+/// tray, or no device is selected).
+#[tauri::command]
+pub fn stop_mic_monitor(state: State<'_, AudioEngine>) {
+    state.stop_mic_monitor()
+}
+
+/// Level of the selected microphone, 0.0 ..= 1.0; `None` when nothing is being
+/// metered (no device, no preview and no running pipeline).
+#[tauri::command]
+pub fn mic_level(state: State<'_, AudioEngine>) -> Option<f32> {
+    state.mic_level()
+}
+
 // --- Presets ----------------------------------------------------------------
 //
 // A preset is the whole voice setup under a name the user picks: the pitch and
@@ -143,10 +215,6 @@ pub async fn list_presets() -> Vec<preset::PresetSummary> {
 pub async fn save_preset(
     app: tauri::AppHandle,
     name: String,
-    pitch_enabled: bool,
-    pitch_semitones: f32,
-    denoise_enabled: bool,
-    denoise_intensity: f32,
 ) -> Result<preset::PresetSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let engine = app.state::<AudioEngine>();
@@ -162,14 +230,33 @@ pub async fn save_preset(
                 params,
             });
         }
+        // The built-in chain is the engine's own desired state - it never has to
+        // be scraped from the worker.
+        let dsp = engine.dsp_state();
+        let dsp_slots = dsp
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| {
+                entry.as_ref().map(|entry| preset::PresetDspSlot {
+                    slot,
+                    kind: entry.kind,
+                    params: entry.params.clone(),
+                })
+            })
+            .collect();
         let stored = preset::Preset {
             version: preset::PRESET_VERSION,
             name,
-            pitch_enabled,
-            pitch_semitones,
-            denoise_enabled,
-            denoise_intensity,
+            dsp_enabled: dsp.enabled,
+            dsp_slots,
             slots,
+            // Version 1 fields: kept at their defaults on purpose, the chain
+            // above is what this version of the app writes.
+            pitch_enabled: false,
+            pitch_semitones: 0.0,
+            denoise_enabled: false,
+            denoise_intensity: 0.0,
         };
         preset::save(&stored)
     })
@@ -186,7 +273,7 @@ pub struct PresetLoadResult {
     pub warnings: Vec<String>,
 }
 
-/// Applies a preset: the voice settings, then every slot of the chain.
+/// Applies a preset: the built-in effect chain, then every VST slot.
 ///
 /// A preset *is* the chain, so slots it does not use are emptied. A missing
 /// plugin does not abort the rest - it is reported back as a warning.
@@ -199,23 +286,12 @@ pub async fn load_preset(
         let preset = preset::load(&name)?;
         let engine = app.state::<AudioEngine>();
 
-        // The voice section first: it is instant and always applies.
-        let pitch = if preset.pitch_enabled {
-            preset.pitch_semitones
-        } else {
-            0.0
-        };
-        let denoise = if preset.denoise_enabled {
-            preset.denoise_intensity
-        } else {
-            0.0
-        };
+        // The built-in chain first: it is instant and always applies. A version
+        // 1 preset has no chain, and `dsp_state()` rebuilds the two effects its
+        // switches used to describe.
         engine
-            .set_pitch(pitch)
-            .map_err(|err| format!("pitch shift: {err}"))?;
-        engine
-            .set_denoise(denoise)
-            .map_err(|err| format!("noise reduction: {err}"))?;
+            .apply_dsp_state(preset.dsp_state())
+            .map_err(|err| format!("dsp effects: {err}"))?;
 
         let wanted: HashSet<usize> = preset.slots.iter().map(|slot| slot.slot).collect();
         for (slot, _, _) in engine.vst_slots() {
