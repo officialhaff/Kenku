@@ -132,14 +132,20 @@
           </label>
 
           <label class="field">
-            <span class="field-label">Sounds · what the others hear (cable)</span>
+            <span class="field-head">
+              <span class="field-label">Sounds · what the others hear (cable)</span>
+              <span class="value" id="master-value">50%</span>
+            </span>
             <input id="master" class="slider" type="range" min="0" max="150" step="1" value="50" />
           </label>
 
           <!-- The monitor has its own level: the sounds can be at 100 % in the
                cable (what the others hear) and quiet in the headphones. -->
           <label class="field">
-            <span class="field-label">Headphones · only you hear this</span>
+            <span class="field-head">
+              <span class="field-label">Headphones · only you hear this</span>
+              <span class="value" id="monitor-gain-value">50%</span>
+            </span>
             <input
               id="monitor-gain"
               class="slider"
@@ -184,7 +190,10 @@
           </label>
 
           <label class="field">
-            <span class="field-label">Mic level</span>
+            <span class="field-head">
+              <span class="field-label">Mic level</span>
+              <span class="value" id="mic-gain-value">100%</span>
+            </span>
             <input id="mic-gain" class="slider" type="range" min="0" max="200" step="1" value="100" />
           </label>
 

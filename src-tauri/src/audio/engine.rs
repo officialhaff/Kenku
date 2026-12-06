@@ -205,6 +205,9 @@ pub struct AudioStats {
     /// "Hear myself": whether the local monitor currently carries the voice.
     /// Meaningless when no monitor sink is open (see `sinks`).
     pub monitor_enabled: bool,
+    /// Level of "hear myself" (`1.0` = unchanged). What the slider under the switch
+    /// shows, and the value a restart starts from.
+    pub monitor_gain: f32,
     /// One entry per playback stream.
     pub sinks: Vec<SinkReport>,
     /// Peak level measured on the virtual cable's recording side, if one is
@@ -231,6 +234,12 @@ pub struct AudioEngine {
     /// open either way: muting only replaces the samples with silence, so toggling
     /// it back is instant.
     monitor: Arc<AtomicBool>,
+    /// How loud "hear myself" is, `0.0 ..= 2.0` (`f32` bits in an `AtomicU32`).
+    ///
+    /// Only the monitor sink is scaled by this: the virtual output keeps its own
+    /// level, so turning the voice down in the headphones never changes what Discord
+    /// or OBS receives - the same idea as the panel's "Headphones" slider.
+    monitor_gain: Arc<AtomicU32>,
     /// Preview capture that feeds the microphone level bar under the input
     /// picker while the pipeline is stopped (`start_mic_monitor`). It lives in
     /// its own lock, so opening or closing it never blocks the pipeline.
@@ -319,6 +328,9 @@ impl AudioEngine {
             vst: Arc::new(HostManager::new()),
             stats: Arc::new(EngineStats::default()),
             monitor: Arc::new(AtomicBool::new(true)),
+            // 1.0: the monitor used to have no level control at all, so this keeps
+            // the sound of a session that never touched the slider.
+            monitor_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             mic_monitor: Mutex::new(None),
         }
     }
@@ -473,6 +485,7 @@ impl AudioEngine {
             let stop = Arc::clone(&stop);
             let stats = Arc::clone(&self.stats);
             let monitor = Arc::clone(&self.monitor);
+            let monitor_gain = Arc::clone(&self.monitor_gain);
             let vst_manager = Some(Arc::clone(&self.vst));
             // The built-in effects start from the desired state and are kept up
             // to date through this ring buffer, so the worker never takes a lock.
@@ -486,6 +499,7 @@ impl AudioEngine {
                     dsp,
                     dsp_rx,
                     monitor,
+                    monitor_gain,
                     vst,
                     vst_manager,
                     config,
@@ -753,6 +767,19 @@ impl AudioEngine {
         self.monitor.load(Ordering::Relaxed)
     }
 
+    /// Sets the "hear myself" level (`0.0 ..= 2.0`, i.e. 150 % is 1.5).
+    ///
+    /// Live, like the on/off switch: the worker reads the atomic on every block, so
+    /// nothing is re-primed and the cable is never touched.
+    pub fn set_monitor_gain(&self, gain: f32) {
+        let gain = gain.clamp(0.0, 2.0);
+        self.monitor_gain.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn monitor_gain(&self) -> f32 {
+        f32::from_bits(self.monitor_gain.load(Ordering::Relaxed))
+    }
+
     pub fn load_vst(&self, slot: usize, path: &str) -> Result<(), String> {
         self.vst.load(slot, path)
     }
@@ -861,6 +888,7 @@ impl AudioEngine {
             dropped_output: sinks.iter().map(|sink| sink.dropped).sum(),
             drift_corrections: self.stats.drift_corrections.load(Ordering::Relaxed),
             monitor_enabled: self.monitor.load(Ordering::Relaxed),
+            monitor_gain: self.monitor_gain(),
             sinks,
             cable_peak: inner.cable_monitor.as_ref().map(|monitor| monitor.peak()),
         }
@@ -897,6 +925,7 @@ fn worker_loop(
     mut dsp: DspChain,
     mut dsp_commands: Consumer<DspCommand>,
     monitor: Arc<AtomicBool>,
+    monitor_gain: Arc<AtomicU32>,
     mut vst: Option<VstIo>,
     vst_manager: Option<Arc<HostManager>>,
     config: PipelineConfig,
@@ -945,6 +974,8 @@ fn worker_loop(
 
         // 1) Capture -> DSP -> VST input ring (or straight to playback).
         let monitor_on = monitor.load(Ordering::Relaxed);
+        // Read once per block: the slider is a live control, not a rebuild.
+        let monitor_level = f32::from_bits(monitor_gain.load(Ordering::Relaxed));
         if carry_frames == 0 {
             let pending_mic = mic.slots() / ch;
             if pending_mic > 0 {
@@ -992,7 +1023,15 @@ fn worker_loop(
                     // actually has room, otherwise the worker would spin at full
                     // speed dropping everything it pops.
                     if any_sink_has_room(&sinks, carry_frames, ch) {
-                        fan_out(&mut sinks, &carry[..carry_frames * ch], carry_frames, ch, monitor_on, &stats);
+                        fan_out(
+                            &mut sinks,
+                            &carry[..carry_frames * ch],
+                            carry_frames,
+                            ch,
+                            monitor_on,
+                            monitor_level,
+                            &stats,
+                        );
                         carry_frames = 0;
                         did_work = true;
                     }
@@ -1017,7 +1056,7 @@ fn worker_loop(
                     break;
                 }
                 did_work = true;
-                fan_out(&mut sinks, &vst_buf[..frames * ch], frames, ch, monitor_on, &stats);
+                fan_out(&mut sinks, &vst_buf[..frames * ch], frames, ch, monitor_on, monitor_level, &stats);
                 if frames < want {
                     break;
                 }
@@ -1084,12 +1123,16 @@ fn any_sink_has_room(sinks: &[SinkHandle], frames: usize, ch: usize) -> bool {
 /// `monitor_on` is the "hear myself" flag: when it is off the monitor gets
 /// silence instead of the voice. The stream keeps running, the virtual output is
 /// untouched and turning it back on is instant.
+///
+/// `monitor_gain` scales *only* the monitor sink (`1.0` = unchanged), so the
+/// headphones can be quieter than the cable without touching what Discord hears.
 fn fan_out(
     sinks: &mut [SinkHandle],
     data: &[f32],
     frames: usize,
     ch: usize,
     monitor_on: bool,
+    monitor_gain: f32,
     stats: &EngineStats,
 ) {
     let samples = frames * ch;
@@ -1119,7 +1162,17 @@ fn fan_out(
         if sink.scratch.len() < samples {
             sink.scratch.resize(samples, 0.0);
         }
-        if monitor_on || sink.counters.role != SinkRole::Monitor {
+        if sink.counters.role == SinkRole::Monitor && monitor_on && (monitor_gain - 1.0).abs() > 1e-4
+        {
+            // The headphones get the voice at their own level; the cable below is
+            // never touched by this slider.
+            for (out, input) in sink.scratch[..samples]
+                .iter_mut()
+                .zip(data[..samples].iter())
+            {
+                *out = input * monitor_gain;
+            }
+        } else if monitor_on || sink.counters.role != SinkRole::Monitor {
             sink.scratch[..samples].copy_from_slice(&data[..samples]);
         } else {
             // "Hear myself" is off: keep feeding the monitor stream so it stays
@@ -2146,7 +2199,7 @@ mod tests {
         let stats = EngineStats::default();
         let data: Vec<f32> = (0..FRAMES * CH).map(|i| i as f32).collect();
 
-        fan_out(&mut sinks, &data, FRAMES, CH, true, &stats);
+        fan_out(&mut sinks, &data, FRAMES, CH, true, 1.0, &stats);
 
         let mut first = vec![0.0f32; FRAMES * CH];
         let mut second = vec![0.0f32; FRAMES * CH];
@@ -2182,7 +2235,7 @@ mod tests {
 
         let stats = EngineStats::default();
         let data: Vec<f32> = (0..FRAMES * CH).map(|i| i as f32).collect();
-        fan_out(&mut sinks, &data, FRAMES, CH, true, &stats);
+        fan_out(&mut sinks, &data, FRAMES, CH, true, 1.0, &stats);
 
         let mut first = vec![0.0f32; FRAMES * CH];
         let (a, _) = empty_rx.pop_partial_slice(&mut first);
@@ -2214,12 +2267,43 @@ mod tests {
         let data = vec![0.5f32; 128 * CH];
 
         for _ in 0..4 {
-            fan_out(&mut sinks, &data, 128, CH, true, &stats);
+            fan_out(&mut sinks, &data, 128, CH, true, 1.0, &stats);
         }
 
         assert!(
             counters.dropped.load(Ordering::Relaxed) > 0,
             "a full ring must count the samples it could not take"
+        );
+    }
+
+    /// The monitor slider scales the headphones only: the virtual output keeps the
+    /// voice at its own level, which is the whole point of a separate monitor gain.
+    #[test]
+    fn the_monitor_gain_scales_only_the_monitor() {
+        const CH: usize = 2;
+        const FRAMES: usize = 128;
+        let (monitor_tx, mut monitor_rx) = RingBuffer::<f32>::new(4096);
+        let (output_tx, mut output_rx) = RingBuffer::<f32>::new(4096);
+        let (monitor, _) = test_sink(monitor_tx, SinkRole::Monitor, 64, 0);
+        let (output, _) = test_sink(output_tx, SinkRole::Output, 64, 0);
+        let mut sinks = vec![monitor, output];
+        let stats = EngineStats::default();
+        let data = vec![1.0f32; FRAMES * CH];
+
+        fan_out(&mut sinks, &data, FRAMES, CH, true, 0.5, &stats);
+
+        let mut heard = vec![0.0f32; FRAMES * CH];
+        let (headphones, _) = monitor_rx.pop_partial_slice(&mut heard);
+        assert!(
+            headphones.iter().all(|sample| (sample - 0.5).abs() < 1e-6),
+            "the headphones get half the level"
+        );
+
+        let mut sent = vec![0.0f32; FRAMES * CH];
+        let (cable, _) = output_rx.pop_partial_slice(&mut sent);
+        assert!(
+            cable.iter().all(|sample| (sample - 1.0).abs() < 1e-6),
+            "the cable is untouched by the monitor slider"
         );
     }
 
@@ -2237,7 +2321,7 @@ mod tests {
         let stats = EngineStats::default();
         let data = vec![0.75f32; FRAMES * CH];
 
-        fan_out(&mut sinks, &data, FRAMES, CH, false, &stats);
+        fan_out(&mut sinks, &data, FRAMES, CH, false, 1.0, &stats);
 
         let mut heard = vec![1.0f32; FRAMES * CH];
         let (a, _) = monitor_rx.pop_partial_slice(&mut heard);
@@ -2269,7 +2353,7 @@ mod tests {
         let data = vec![0.5f32; 128 * CH];
 
         counters.dead.store(true, Ordering::Relaxed);
-        fan_out(&mut sinks, &data, 128, CH, true, &stats);
+        fan_out(&mut sinks, &data, 128, CH, true, 1.0, &stats);
 
         assert_eq!(rx.slots(), 0, "a dead destination receives nothing");
         assert!(
@@ -2292,7 +2376,7 @@ mod tests {
         let stats = EngineStats::default();
 
         let data: Vec<f32> = (0..FRAMES * CH).map(|i| i as f32 + 1.0).collect();
-        fan_out(&mut sinks, &data, FRAMES, CH, true, &stats);
+        fan_out(&mut sinks, &data, FRAMES, CH, true, 1.0, &stats);
 
         assert_eq!(counters.rebuffers.load(Ordering::Relaxed), 1);
         let mut out = vec![0.0f32; 4096];
@@ -2364,6 +2448,7 @@ mod tests {
                     dsp,
                     dsp_rx,
                     Arc::new(AtomicBool::new(true)),
+                    Arc::new(AtomicU32::new(1.0f32.to_bits())),
                     None, // bypass mode: no VST round trip in this test
                     None,
                     config,

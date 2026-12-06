@@ -70,7 +70,10 @@ glitches that the previous version had:
 11. **Monitoring is a live switch.** "Hear myself" does not restart anything: the
     monitor stream keeps running and simply receives silence while it is off, so
     the virtual output is untouched and the toggle costs no latency. The choice
-    survives restarts and is stored in the webview's local storage.
+    survives restarts and is stored in the webview's local storage. Its **volume**
+    is live in the same way and scales the monitor sink only (`fan_out` in
+    `engine.rs`): turning yourself down in the headphones never changes what the
+    cable - and therefore Discord - receives.
 12. **Dragging uses pointer events, not HTML5 drag and drop.** On Windows Tauri
     replaces the WebView2 drag-drop handler (it is what reports OS file drops),
     and that stops `dragstart`/`drop` from firing inside the page. The window is
@@ -187,6 +190,10 @@ whole reason it is a separate process.
   ears; it applies to the microphone in the headphones too, so turning the local
   level down does not leave a loud voice behind. Both are live (one IPC call per
   drag) and the headphone slider greys out while no monitor device is selected.
+  All three levels (cable, headphones, mic) print their percentage next to the
+  label, so "somewhere in the middle of the track" is never a guess - the readout
+  follows the drag and the value the engine restored at startup (both come from
+  `sliders.js`, which is also what paints the accent fill).
 * **Microphone passthrough** - the Soundpad "mic through the panel" mode. With
   *Mic through the panel* switched on, the panel captures the microphone itself,
   mixes it with the sounds and sends the mix to the cable, so the other
@@ -217,6 +224,74 @@ bring the DSP window back at any time.
 The VST stage runs out of process (`kenku-vst-host`), so a crashing plugin cannot
 take the application down: audio keeps flowing while the host is restarted and
 the plugin chain is reloaded from the saved paths.
+
+## Settings (the gear)
+
+Both windows carry the same gear, in front of the name: it opens one popup, drawn
+from a section registry in `src/settings.js` (imported by both pages), and everything
+it edits lives in one file - `%LOCALAPPDATA%\kenku\settings.json`
+(`src-tauri/src/app_settings.rs`). Appearance is shared by definition (the two
+windows are two tabs of one product); a section may be tied to one side, and the
+extra hotkeys are the sound panel's, because that process is the one that registers
+them.
+
+* **Appearance** - the base palette (theme `True Dark` / `dark` / `midnight` /
+  `light`, accent `indigo` / `teal` / `rose` / `amber`, a `compact` density) **plus a
+  colour picker per piece**: background, cards, panels, **the header strip**, borders,
+  text, accent, logo, sound tiles and the volume sliders. Each theme colours the
+  header itself (white on `light`, black on `True Dark`, its own surface on the other
+  two, translucent so it still reads as glass over a wallpaper); before that it was a
+  fixed dark grey that ignored the theme entirely. **True Dark** is the default for a
+  fresh install and the one theme that is not a palette: it spends exactly two colours
+  - black surfaces and white text, white accent, white meters - and gets its depth from
+  thin translucent white lines instead of a third colour, so the accent chips are
+  disabled while it is selected. Each picker writes one CSS custom property as an
+  inline style on `<html>`, which is why it wins over the theme and why the `×` next
+  to it is a real reset (it removes the override instead of guessing the theme's
+  value).
+  The token list exists twice on purpose - `COLOR_TOKENS` in `app_settings.rs` and
+  `COLORS` in `settings.js` - and the backend drops anything that is not in its own
+  copy, so a hand-edited file cannot inject CSS. Picking a colour applies and stores
+  it **without rebuilding the popup**: the native picker is anchored to its input and
+  would close as soon as that element is replaced (and the pane would jump back to the
+  top). Only `×` puts a token back to the theme's colour.
+* **Background image** - `Choose image…` opens the native picker (`rfd`), copies the
+  file into `%LOCALAPPDATA%\kenku\wallpapers\` (so moving the original is fine),
+  and paints it behind both windows on its own layer. **Fit** decides how a photo
+  meets a window it was not made for: `Cover` fills the window and crops the rest,
+  `Contain` shows all of it, `Stretch` squashes it, `Tile` repeats it at its own
+  size; **Zoom** (100-200 %) scales the result on top of that. `Blur` (0-40 px) and
+  `Wash` (0-85 %, how much of the window colour covers the picture) are the two knobs
+  that keep the text readable. The layer is `position: fixed` with `100vw/100vh`, so
+  it follows a window resize instead of staying at some old size. The page gets the
+  picture as a `data:` URL from `app_wallpaper` - once per change, cached until the
+  name changes - rather than widening the security scope of both webviews for a
+  background.
+* **Presets** - `Save` keeps the whole look (colours, wallpaper, density) under a
+  name in the same `settings.json`; picking it from the list applies it back, `Delete`
+  removes it. A preset is a snapshot, not a patch: what it says is what you get.
+
+A change repaints **both** windows: the one you clicked in applies it at once and
+fires the two named events (`Local\kenku-settings-dsp`, `Local\kenku-settings-panel`),
+the other one re-reads the file and repaints (`app_settings::watch`). Two events, not
+one: a named event is auto-reset, so a single `SetEvent` wakes exactly one waiting
+thread - with one shared name the window that woke first would swallow the change and
+the other would keep the old look (which is exactly the bug this started as). The
+message carries no values, only "re-read", so the two windows cannot disagree.
+* **Soundboard** - the extra hotkeys: actions that are not tied to a sound. Today
+  that is *play / pause the current sound* (`toggle_track`). Registrations above
+  `ACTION_BASE` are actions, not sounds, so the same table carries "sound #3" and
+  "toggle"; adding another action is an entry in `ACTIONS` (`src/settings.js`) plus
+  its id in `soundboard/hotkeys.rs` (`action_id`). Only the panel can register, so
+  only it reports a combination another program already owns (the DSP window shows
+  the same list read-only).
+* **About** - name, version (`Cargo.toml`), author, which window you are looking at,
+  and where `settings.json` is. The values come from Rust, so the two windows cannot
+  claim different versions.
+
+A setting that needs no Rust change at all (a pure-CSS theme, say) still goes through
+this file - that is the point: one place to look, one place to decide what each
+window shows.
 
 ## Layout
 
@@ -251,8 +326,12 @@ the plugin chain is reloaded from the saved paths.
   maximized.
 * One sticky bar holds the transport (`Start` / `Stop`), the pipeline status and
   the device refresh, so the controls stay reachable while a card scrolls away.
-* **Audio routing** - microphone, monitor with the *Hear myself* switch, the
-  virtual output for Discord/OBS, and the buffer size.
+* **Audio routing** - microphone, monitor with the *Hear myself* switch (and, while
+  it is on, the monitor volume: 0-150 %, headphones only - the cable keeps its own
+  level), the virtual output for Discord/OBS, and the buffer size. Every slider fills
+  behind the thumb in the accent colour (`--slider`, itself a picker in the gear
+  popup), the same look the effect knobs use - `sliders.js` paints the percentage
+  into a custom property, because CSS cannot read a range input's value.
 * **DSP effects** - a rack of built-in effects with one master switch, which is
   **off by default**. Switching it on reveals the slots; an empty slot opens a
   picker of square tiles (one per compiled-in effect), an occupied one opens the

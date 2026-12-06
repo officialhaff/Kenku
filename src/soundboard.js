@@ -6,6 +6,14 @@
 
 const { invoke } = window.__TAURI__.core;
 
+// Shared with the DSP window: the gear popup (appearance + these extra bindings +
+// About) and the "key press -> combination" rules both live in single modules, so
+// the two windows cannot disagree about either.
+import { initAppSettings } from "./settings.js";
+import { comboFromEvent, isModifierCode, modifierPreview } from "./hotkey-input.js";
+// Every range input paints its filled part (see `sliders.js`).
+import { paintSlider, paintSliders } from "./sliders.js";
+
 const cableSelect = document.querySelector("#cable-device");
 const cableHint = document.querySelector("#cable-hint");
 const monitorSelect = document.querySelector("#monitor-device");
@@ -349,6 +357,8 @@ function renderPlayer(status) {
     playerTime.textContent = `${formatTime(track.position_ms)} / ${formatTime(track.duration_ms)}`;
     const ratio = track.duration_ms > 0 ? track.position_ms / track.duration_ms : 0;
     seek.value = String(Math.round(ratio * 1000));
+    // The playhead is written from the poll, so the fill has to be painted here.
+    paintSlider(seek);
   }
   markCurrent(track.id);
 }
@@ -397,48 +407,8 @@ async function stepTrack(delta) {
 // The backend owns the rules (which keys are allowed, what is already taken), so
 // this side only turns a key press into a name and shows what comes back.
 
-/// `KeyboardEvent.code` -> the name the Rust parser knows. Layout-independent on
-/// purpose: pressing the physical Q key binds `Q`, whatever the layout prints.
-const CODE_NAMES = {
-  Space: "Space",
-  Tab: "Tab",
-  Backspace: "Backspace",
-  Insert: "Insert",
-  Delete: "Delete",
-  Home: "Home",
-  End: "End",
-  PageUp: "PageUp",
-  PageDown: "PageDown",
-  ArrowLeft: "Left",
-  ArrowUp: "Up",
-  ArrowRight: "Right",
-  ArrowDown: "Down",
-  Minus: "-",
-  Equal: "=",
-  BracketLeft: "[",
-  BracketRight: "]",
-  Backslash: "\\",
-  Semicolon: ";",
-  Quote: "'",
-  Comma: ",",
-  Period: ".",
-  Slash: "/",
-  Backquote: "`",
-  NumpadAdd: "NumpadAdd",
-  NumpadSubtract: "NumpadSub",
-  NumpadMultiply: "NumpadMul",
-  NumpadDivide: "NumpadDiv",
-  NumpadDecimal: "NumpadDecimal",
-};
-
-function keyNameFromCode(code) {
-  if (!code) return null;
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
-  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
-  if (/^Numpad[0-9]$/.test(code)) return code;
-  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
-  return CODE_NAMES[code] ?? null;
-}
+/// `KeyboardEvent.code` -> the name the Rust parser knows. Lives in
+/// `hotkey-input.js` because the settings popup captures keys with the same rules.
 
 function hotkeyOpen() {
   return !hotkeyModal.classList.contains("hidden");
@@ -507,25 +477,19 @@ hotkeyCapture.addEventListener("keydown", (event) => {
     return;
   }
 
-  const modifiers = [];
-  if (event.ctrlKey) modifiers.push("Ctrl");
-  if (event.altKey) modifiers.push("Alt");
-  if (event.shiftKey) modifiers.push("Shift");
-  if (event.metaKey) modifiers.push("Win");
-
   // A modifier on its own only updates the preview - it is not a combination yet.
-  if (/^(Control|Alt|Shift|Meta)/.test(event.code)) {
-    hotkeyCapture.textContent = modifiers.length ? `${modifiers.join("+")}+…` : "press a key…";
+  if (isModifierCode(event.code)) {
+    hotkeyCapture.textContent = modifierPreview(event);
     return;
   }
 
-  const name = keyNameFromCode(event.code);
-  if (!name) {
+  const combo = comboFromEvent(event);
+  if (!combo) {
     showHotkeyError(`that key cannot be used here (${event.code})`);
     return;
   }
   showHotkeyError("");
-  pendingHotkey = [...modifiers, name].join("+");
+  pendingHotkey = combo;
   hotkeyCapture.textContent = pendingHotkey;
   hotkeyCapture.classList.add("is-set");
 });
@@ -636,11 +600,17 @@ document.addEventListener("keydown", (event) => {
   invoke("stop_all").catch(() => {});
 });
 
+/// True while any dialog is open (the per-sound hotkey popup, the settings gear):
+/// the transport keys must not fire behind it.
+function anyModalOpen() {
+  return Boolean(document.querySelector(".modal-overlay:not(.hidden)"));
+}
+
 // Space is the transport key people expect - but not while typing in the filter or
-// capturing a hotkey.
+// with a dialog on screen.
 document.addEventListener("keydown", (event) => {
   if (event.code !== "Space" || event.target.closest("input, select, textarea")) return;
-  if (hotkeyOpen()) return;
+  if (hotkeyOpen() || anyModalOpen()) return;
   event.preventDefault();
   playBtn.click();
 });
@@ -810,6 +780,8 @@ async function loadWindowAnimationListeners() {
 
 async function init() {
   loadWindowAnimationListeners();
+  // The gear popup: appearance, these extra bindings, About.
+  initAppSettings();
   await loadDevices();
 
   const status = await invoke("soundboard_status").catch(() => null);
@@ -817,6 +789,8 @@ async function init() {
     masterSlider.value = String(Math.round((status.master ?? 0.5) * 100));
     monitorGain.value = String(Math.round((status.monitor_gain ?? 0.5) * 100));
     micGain.value = String(Math.round((status.mic_gain ?? 1) * 100));
+    // Restored from the engine, not dragged: the filled part needs a repaint.
+    paintSliders();
     if (status.folder) folderPath.value = status.folder;
     if (status.latency_ms != null) {
       latencyValue.textContent = `${status.latency_ms.toFixed(1)} ms`;

@@ -1,5 +1,11 @@
 const { invoke } = window.__TAURI__.core;
 
+// The gear popup (appearance + the panel's bindings + About) is shared with the
+// sound panel: one module, two windows. `sliders.js` is imported for its side effect
+// (every range input paints its filled part).
+import { initAppSettings } from "./settings.js";
+import { paintSlider, paintSliders } from "./sliders.js";
+
 const inputSelect = document.querySelector("#input-device");
 const monitorSelect = document.querySelector("#monitor-device");
 const cableSelect = document.querySelector("#cable-device");
@@ -65,6 +71,9 @@ const micTestEnabledEl = document.querySelector("#mic-test-enabled");
 const monitorSwitch = document.querySelector("#monitor-switch");
 const monitorEnabled = document.querySelector("#monitor-enabled");
 const monitorValue = document.querySelector("#monitor-value");
+const monitorGainRow = document.querySelector("#monitor-gain-row");
+const monitorGain = document.querySelector("#monitor-gain");
+const monitorGainValue = document.querySelector("#monitor-gain-value");
 const presetName = document.querySelector("#preset-name");
 const presetSaveBtn = document.querySelector("#preset-save-btn");
 const presetList = document.querySelector("#preset-list");
@@ -136,6 +145,7 @@ function savePrefs() {
         monitor: monitorSelect.value,
         cable: cableSelect.value,
         monitorOn: monitorEnabled.checked,
+        monitorGain: Number(monitorGain.value),
         micTestOn: micTestEnabled,
       }),
     );
@@ -186,6 +196,8 @@ function renderMonitorLabel(hasDevice, enabled) {
   monitorValue.textContent = !hasDevice ? "no device" : enabled ? "on" : "muted";
   monitorValue.classList.toggle("off", !hasDevice || !enabled);
   monitorEnabled.disabled = !hasDevice;
+  // The level only exists while there is something to hear.
+  monitorGainRow.hidden = !hasDevice || !enabled;
   monitorSwitch.title = !hasDevice
     ? "Pick a monitor device to hear yourself"
     : enabled
@@ -203,6 +215,26 @@ function applyMonitor(send = true) {
   );
   savePrefs();
 }
+
+/// The "hear myself" level, live and debounced - one IPC call per drag, like the
+/// panel's sliders. It scales the headphones only: the cable keeps the voice at the
+/// level Discord expects, so turning yourself down never quietens the call.
+let monitorGainTimer = 0;
+
+function applyMonitorGain(send = true) {
+  const percent = Number(monitorGain.value);
+  monitorGainValue.textContent = `${percent}%`;
+  if (!send) return;
+  clearTimeout(monitorGainTimer);
+  monitorGainTimer = setTimeout(() => {
+    invoke("set_monitor_gain", { value: percent / 100 }).catch((err) =>
+      setStatus("error", `Monitor volume: ${err}`),
+    );
+    savePrefs();
+  }, 120);
+}
+
+monitorGain.addEventListener("input", () => applyMonitorGain());
 
 function shortDeviceName(name) {
   const core = name.match(/\(([^)]+)\)/);
@@ -870,12 +902,12 @@ function openDspParams(slot) {
     slider.step = String(spec.step);
     slider.value = String(state.params[index] ?? spec.default);
     value.textContent = formatParamValue(spec, Number(slider.value));
-    syncSliderFill(slider);
+    paintSlider(slider);
 
     slider.addEventListener("input", () => {
       const next = Number(slider.value);
       value.textContent = formatParamValue(spec, next);
-      syncSliderFill(slider);
+      paintSlider(slider);
       queueDspParam(slot, index, next);
     });
 
@@ -1045,14 +1077,6 @@ async function restoreDspRack() {
   }
 }
 
-// The track is drawn with a gradient that follows the value (see styles.css).
-function syncSliderFill(slider) {
-  const min = Number(slider.min);
-  const max = Number(slider.max);
-  const value = Number(slider.value);
-  const percent = max > min ? ((value - min) / (max - min)) * 100 : 0;
-  slider.style.setProperty("--fill", `${percent.toFixed(2)}%`);
-}
 
 // Slider moves are coalesced per parameter in `queueDspParam`; nothing else in
 // the window streams values continuously.
@@ -1918,6 +1942,15 @@ async function refreshStats() {
       if (hasMonitorSink) {
         // While the pipeline runs the engine is the source of truth.
         monitorEnabled.checked = audio.monitor_enabled;
+        // ...for the level too, but not while the user is dragging the slider.
+        if (audio.monitor_gain != null && document.activeElement !== monitorGain) {
+          const percent = Math.round(audio.monitor_gain * 100);
+          if (Number(monitorGain.value) !== percent) {
+            monitorGain.value = String(percent);
+            monitorGainValue.textContent = `${percent}%`;
+            paintSlider(monitorGain);
+          }
+        }
         renderMonitorLabel(true, audio.monitor_enabled);
       } else {
         // A monitor was selected but its stream is not open: nothing to hear.
@@ -1961,6 +1994,8 @@ document.addEventListener("keydown", (event) => {
 async function init() {
   loadScanListener();
   loadWindowAnimationListeners();
+  // The gear popup: appearance, the panel's extra bindings, About.
+  initAppSettings();
   // The mic test bar runs on its own clock: it polls the engine and animates
   // the level independently of the once-a-second stats refresh.
   requestAnimationFrame(drawMicMeter);
@@ -1968,6 +2003,14 @@ async function init() {
   // pushes the value to the engine.
   const prefs = loadPrefs();
   monitorEnabled.checked = prefs.monitorOn !== false;
+  // The level belongs to the headphone path only: it starts from the saved value and
+  // is pushed to the engine before the first block plays.
+  if (prefs.monitorGain != null) {
+    monitorGain.value = String(Math.round(prefs.monitorGain));
+  }
+  applyMonitorGain(false);
+  invoke("set_monitor_gain", { value: Number(monitorGain.value) / 100 }).catch(() => {});
+  paintSliders();
   // The mic test is off unless it was left on: measuring all the time is exactly
   // what the switch exists to avoid.
   micTestEnabled = prefs.micTestOn === true;

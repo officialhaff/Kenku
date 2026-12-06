@@ -100,6 +100,26 @@
             <span class="value" id="monitor-value">on</span>
           </div>
 
+          <!-- The level of "hear myself": it scales the headphones only, so the
+               voice in the cable (what Discord hears) keeps its own level. Shown
+               while the switch above is on - nothing to hear otherwise. -->
+          <div class="monitor-gain" id="monitor-gain-row" hidden>
+            <div class="monitor-gain-head">
+              <span class="field-label">Monitor volume · only you hear this</span>
+              <span class="value" id="monitor-gain-value">100%</span>
+            </div>
+            <input
+              id="monitor-gain"
+              class="slider"
+              type="range"
+              min="0"
+              max="150"
+              step="1"
+              value="100"
+              aria-label="Monitor volume"
+            />
+          </div>
+
           <label class="field">
             <span class="field-label">Virtual output · Discord / OBS</span>
             <select id="cable-device"></select>

@@ -25,6 +25,14 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObj
 pub const SHOW_MAIN: &str = "Local\\kenku-show-main";
 /// Fired by `kenku.exe`, waited on by the soundboard ("show the panel").
 pub const SHOW_SOUNDBOARD: &str = "Local\\kenku-show-soundboard";
+/// Fired after `settings.json` was written, waited on by `kenku.exe`.
+///
+/// One event per *receiver* on purpose: a named event is auto-reset, so a single
+/// `SetEvent` wakes exactly one waiting thread - with one shared name, whichever
+/// window woke first would swallow the change and the other would keep the old look.
+pub const SETTINGS_CHANGED_DSP: &str = "Local\\kenku-settings-dsp";
+/// The same for the panel (`app_settings::watch`).
+pub const SETTINGS_CHANGED_PANEL: &str = "Local\\kenku-settings-panel";
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()

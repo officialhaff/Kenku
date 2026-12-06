@@ -4,6 +4,8 @@ pub mod routing;
 pub mod tray;
 pub mod window_fade;
 pub mod window_hook;
+pub mod app_settings;
+pub mod hotkey_text;
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -208,6 +210,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(AudioEngine::new())
+        .manage(app_settings::Settings::new("dsp"))
         .manage(tray::QuitRequested::default())
         .manage(SoundboardProcess::default())
         .manage(StatsState {
@@ -238,6 +241,10 @@ pub fn run() {
             // same thing the tray icon does, fade included.
             let handle = app.handle().clone();
             ipc::listen(ipc::SHOW_MAIN, move || tray::show_window(&handle));
+
+            // The colour scheme and the extra bindings live in one file both windows
+            // read; this re-reads it when the panel writes it and tells the page.
+            app_settings::watch(app.handle(), |_| {});
 
             // The panel is what most people open the app for, so it comes up first
             // and this window stays hidden (its config says `visible: false`); the
@@ -291,6 +298,7 @@ pub fn run() {
             audio::set_dsp_param,
             audio::dsp_status,
             audio::set_monitor,
+            audio::set_monitor_gain,
             audio::load_vst,
             audio::remove_vst,
             audio::move_vst,
@@ -310,6 +318,14 @@ pub fn run() {
             system_stats,
             open_soundboard,
             save_routing,
+            app_settings::app_settings_snapshot,
+            app_settings::set_app_appearance,
+            app_settings::save_app_preset,
+            app_settings::apply_app_preset,
+            app_settings::delete_app_preset,
+            app_settings::pick_wallpaper,
+            app_settings::clear_wallpaper,
+            app_settings::app_wallpaper,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the tauri application")

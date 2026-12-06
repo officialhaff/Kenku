@@ -1,21 +1,20 @@
 //! Global hotkeys for the sound panel.
 //!
-//! The panel is the only process that can play sounds, so the hotkeys live here -
-//! and they are registered with `RegisterHotKey`, not with a `WH_KEYBOARD_LL`
-//! hook: a keyboard hook is input interception (antivirus and anti-cheat notice it,
-//! and a hung process can eat every keystroke), while a registered hotkey is a
-//! documented feature the system delivers on its own.
+//! The panel is the only process that can play sounds, so the hotkeys are
+//! registered here - with `RegisterHotKey`, not with a `WH_KEYBOARD_LL` hook: a
+//! keyboard hook is input interception (antivirus and anti-cheat notice it, and a
+//! hung process can eat every keystroke), while a registered hotkey is a documented
+//! feature the system delivers on its own.
 //!
 //! `RegisterHotKey` belongs to the thread that called it: `WM_HOTKEY` is posted to
 //! that thread's message queue. So registration runs on a dedicated thread with its
 //! own message loop, the caller talks to it through a channel plus
 //! `PostThreadMessageW` (the only way to wake a thread parked in `GetMessage`), and
-//! the sound ids come back through another channel. Nothing here knows about Tauri
-//! or about the player - that makes it testable and keeps the audio path untouched.
+//! the ids come back through another channel. Nothing here knows about Tauri or about
+//! the player - that makes it testable and keeps the audio path untouched.
 //!
-//! The bindings themselves are plain strings (`"Ctrl+Shift+1"`), parsed by [`parse`]
-//! and printed by [`format`]: readable in `soundboard.json`, independent of the
-//! keyboard layout (virtual key codes, not characters), and easy to unit test.
+//! The text side of a combination (`"Ctrl+Shift+1"` -> [`Hotkey`]) lives in
+//! `hotkey_text.rs`, because the settings popup validates bindings in both windows.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -27,237 +26,43 @@ use parking_lot::Mutex;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    MOD_SHIFT, MOD_WIN,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_APP, WM_HOTKEY, WM_QUIT,
 };
+
+pub use crate::hotkey_text::{parse, Hotkey};
 
 /// Asked of the hotkey thread: "re-register everything from the shared slot".
 const WM_APPLY: u32 = WM_APP + 1;
 /// Asked of the hotkey thread: "unregister everything and exit".
 const WM_STOP: u32 = WM_APP + 2;
 
-/// A parsed combination: modifier bits plus a virtual key code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Hotkey {
-    /// `MOD_*` bits, always including [`MOD_NOREPEAT`] so holding the key does not
-    /// machine-gun the sound.
-    pub mods: u32,
-    pub vk: u32,
-}
+/// Ids at or above this are *actions*, not sounds: one registration table carries
+/// both, so "sound #3" and "toggle the transport" cannot collide.
+pub const ACTION_BASE: u32 = 1_000_000;
 
-impl Hotkey {
-    /// Canonical text: `Ctrl+Alt+Shift+Win+Key`, in that order.
-    pub fn text(&self) -> String {
-        format(self.mods_bits(), self.vk)
-    }
+/// Action bindings the settings popup offers. These strings are what
+/// `settings.json` stores, so they must stay stable.
+pub const ACTION_TOGGLE_TRACK: &str = "toggle_track";
 
-    /// The four modifier bits without `MOD_NOREPEAT`.
-    fn mods_bits(&self) -> u32 {
-        self.mods & (MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0 | MOD_WIN.0)
-    }
-}
-
-/// Modifier bits, in the order they are printed.
-const MODIFIERS: [(u32, &str); 4] = [
-    (MOD_CONTROL.0, "Ctrl"),
-    (MOD_ALT.0, "Alt"),
-    (MOD_SHIFT.0, "Shift"),
-    (MOD_WIN.0, "Win"),
-];
-
-/// The virtual key for a name, plus whether it may be used **without** a modifier.
-///
-/// Bare letters and digits are refused on purpose: a globally registered `1` or
-/// `Q` would be swallowed in every other application. Function keys and the numpad
-/// are safe to take bare - nobody types with them.
-fn key_of(name: &str) -> Option<(u32, bool)> {
-    let lower = name.to_ascii_lowercase();
-
-    if lower.len() == 1 {
-        let ch = lower.chars().next()?;
-        if ch.is_ascii_alphabetic() {
-            // VK codes for A-Z are their uppercase ASCII values.
-            return Some((ch.to_ascii_uppercase() as u32, false));
-        }
-        if ch.is_ascii_digit() {
-            return Some((ch as u32, false));
-        }
-    }
-
-    if let Some(rest) = lower.strip_prefix('f') {
-        if let Ok(number) = rest.parse::<u32>() {
-            if (1..=24).contains(&number) {
-                return Some((0x70 + number - 1, true));
-            }
-        }
-    }
-
-    if let Some(rest) = lower.strip_prefix("numpad") {
-        if let Ok(number) = rest.parse::<u32>() {
-            if number <= 9 {
-                return Some((0x60 + number, true));
-            }
-        }
-        return match rest {
-            "add" => Some((0x6B, true)),
-            "sub" | "subtract" => Some((0x6D, true)),
-            "mul" | "multiply" => Some((0x6A, true)),
-            "div" | "divide" => Some((0x6F, true)),
-            "decimal" | "." => Some((0x6E, true)),
-            _ => None,
-        };
-    }
-
-    let named = match lower.as_str() {
-        "space" => (0x20, false),
-        "enter" | "return" => (0x0D, false),
-        "tab" => (0x09, false),
-        "backspace" => (0x08, false),
-        "insert" => (0x2D, false),
-        "delete" | "del" => (0x2E, false),
-        "home" => (0x24, false),
-        "end" => (0x23, false),
-        "pageup" | "pgup" => (0x21, false),
-        "pagedown" | "pgdn" => (0x22, false),
-        "left" => (0x25, false),
-        "up" => (0x26, false),
-        "right" => (0x27, false),
-        "down" => (0x28, false),
-        ";" => (0xBA, false),
-        "=" => (0xBB, false),
-        "," => (0xBC, false),
-        "-" => (0xBD, false),
-        "." => (0xBE, false),
-        "/" => (0xBF, false),
-        "`" => (0xC0, false),
-        "[" => (0xDB, false),
-        "\\" => (0xDC, false),
-        "]" => (0xDD, false),
-        "'" => (0xDE, false),
-        _ => return None,
-    };
-    Some(named)
-}
-
-/// The printable name of a virtual key code.
-fn key_name(vk: u32) -> Option<String> {
-    match vk {
-        0x41..=0x5A => Some(char::from(vk as u8).to_string()),
-        0x30..=0x39 => Some(char::from(vk as u8).to_string()),
-        0x70..=0x87 => Some(format!("F{}", vk - 0x70 + 1)),
-        0x60..=0x69 => Some(format!("Numpad{}", vk - 0x60)),
-        0x6B => Some("NumpadAdd".to_string()),
-        0x6D => Some("NumpadSub".to_string()),
-        0x6A => Some("NumpadMul".to_string()),
-        0x6F => Some("NumpadDiv".to_string()),
-        0x6E => Some("NumpadDecimal".to_string()),
-        0x20 => Some("Space".to_string()),
-        0x0D => Some("Enter".to_string()),
-        0x09 => Some("Tab".to_string()),
-        0x08 => Some("Backspace".to_string()),
-        0x2D => Some("Insert".to_string()),
-        0x2E => Some("Delete".to_string()),
-        0x24 => Some("Home".to_string()),
-        0x23 => Some("End".to_string()),
-        0x21 => Some("PageUp".to_string()),
-        0x22 => Some("PageDown".to_string()),
-        0x25 => Some("Left".to_string()),
-        0x26 => Some("Up".to_string()),
-        0x27 => Some("Right".to_string()),
-        0x28 => Some("Down".to_string()),
-        0xBA => Some(";".to_string()),
-        0xBB => Some("=".to_string()),
-        0xBC => Some(",".to_string()),
-        0xBD => Some("-".to_string()),
-        0xBE => Some(".".to_string()),
-        0xBF => Some("/".to_string()),
-        0xC0 => Some("`".to_string()),
-        0xDB => Some("[".to_string()),
-        0xDC => Some("\\".to_string()),
-        0xDD => Some("]".to_string()),
-        0xDE => Some("'".to_string()),
+/// Registration id for an action name, or `None` for an unknown one (a settings
+/// file written by a newer version, or a typo).
+pub fn action_id(action: &str) -> Option<u32> {
+    match action {
+        ACTION_TOGGLE_TRACK => Some(ACTION_BASE),
         _ => None,
     }
 }
 
-/// Canonical text for a combination - also what is stored on disk, so two spellings
-/// of the same hotkey cannot end up bound twice.
-pub fn format(mods: u32, vk: u32) -> String {
-    let mut text = String::new();
-    for (bit, name) in MODIFIERS {
-        if mods & bit != 0 {
-            text.push_str(name);
-            text.push('+');
-        }
+/// The action a registration id stands for (`None` for sound ids).
+pub fn action_name(id: u32) -> Option<&'static str> {
+    match id {
+        ACTION_BASE => Some(ACTION_TOGGLE_TRACK),
+        _ => None,
     }
-    text.push_str(&key_name(vk).unwrap_or_else(|| format!("0x{vk:X}")));
-    text
 }
-
-/// Parses `"Ctrl+Shift+1"` (any case, any modifier order) into a registration.
-///
-/// The rules are deliberately narrow, and the error text is what the popup shows:
-/// a bare letter or digit would be swallowed in every other application, `Escape`
-/// belongs to the panel, and an unknown name is a typo rather than a key.
-pub fn parse(text: &str) -> Result<Hotkey, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("empty combination".to_string());
-    }
-
-    let mut mods = 0u32;
-    let mut key: Option<(u32, bool)> = None;
-    for part in text.split('+') {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => {
-                mods |= MOD_CONTROL.0;
-                continue;
-            }
-            "alt" => {
-                mods |= MOD_ALT.0;
-                continue;
-            }
-            "shift" => {
-                mods |= MOD_SHIFT.0;
-                continue;
-            }
-            "win" | "super" | "meta" => {
-                mods |= MOD_WIN.0;
-                continue;
-            }
-            _ => {}
-        }
-        if key.is_some() {
-            return Err(format!("more than one key in \"{text}\""));
-        }
-        key = Some(key_of(part).ok_or_else(|| format!("unknown key \"{part}\""))?);
-    }
-
-    let Some((vk, bare_allowed)) = key else {
-        return Err("no key in the combination".to_string());
-    };
-    if vk == 0x1B {
-        return Err("Escape stops the panel, it cannot be a hotkey".to_string());
-    }
-    if mods == 0 && !bare_allowed {
-        return Err(
-            "add Ctrl, Alt or Shift - a bare key would stop working in every other app".to_string(),
-        );
-    }
-    // `MOD_NOREPEAT`: holding the key down must not machine-gun the sound.
-    Ok(Hotkey {
-        mods: mods | MOD_NOREPEAT.0,
-        vk,
-    })
-}
-
 /// One "apply this set" request on its way to the hotkey thread.
 struct Pending {
     bindings: Vec<(u32, Hotkey)>,
@@ -389,46 +194,10 @@ fn unregister_all(registered: &mut HashMap<i32, Hotkey>) {
     registered.clear();
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_modifiers_in_any_order_and_case() {
-        let hotkey = parse("shift+CTRL+1").expect("parse");
-        assert_eq!(hotkey.vk, 0x31, "digit 1");
-        assert_eq!(hotkey.text(), "Ctrl+Shift+1");
-        assert!(hotkey.mods & MOD_NOREPEAT.0 != 0, "no auto-repeat");
-    }
-
-    #[test]
-    fn function_keys_and_numpad_work_without_modifiers() {
-        assert_eq!(parse("F9").expect("parse").text(), "F9");
-        assert_eq!(parse("numpad5").expect("parse").text(), "Numpad5");
-    }
-
-    #[test]
-    fn bare_letters_and_digits_are_refused() {
-        let err = parse("1").expect_err("a bare digit must be refused");
-        assert!(err.contains("Ctrl"), "{err}");
-        assert!(parse("q").is_err());
-    }
-
-    #[test]
-    fn escape_and_typos_are_refused() {
-        assert!(parse("Ctrl+Escape").is_err());
-        assert!(parse("Ctrl+Banana").unwrap_err().contains("Banana"));
-        assert!(parse("Ctrl+").is_err());
-        assert!(parse("Ctrl+A+B").is_err());
-    }
-
-    #[test]
-    fn format_and_parse_round_trip() {
-        for text in ["Ctrl+Alt+Shift+Win+F24", "Ctrl+;", "Shift+Left", "Alt+NumpadAdd"] {
-            let hotkey = parse(text).unwrap_or_else(|err| panic!("{text}: {err}"));
-            assert_eq!(hotkey.text(), text);
-        }
-    }
 
     /// The whole Win32 path without a window: register a combination on the service
     /// thread, then prove a second registration of the same one is refused - that is
@@ -453,5 +222,13 @@ mod tests {
         // The first service still owns it: unregistering the second must not have
         // stolen the binding.
         assert_eq!(first.apply(vec![(1, combo)]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn action_ids_sit_above_the_sound_range() {
+        assert_eq!(action_id(ACTION_TOGGLE_TRACK), Some(ACTION_BASE));
+        assert_eq!(action_name(ACTION_BASE), Some(ACTION_TOGGLE_TRACK));
+        assert_eq!(action_id("nope"), None);
+        assert_eq!(action_name(0), None, "sound ids are not actions");
     }
 }

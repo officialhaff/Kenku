@@ -111,6 +111,15 @@ pub fn set_monitor(state: State<'_, AudioEngine>, enabled: bool) -> Result<(), S
     state.set_monitor(enabled)
 }
 
+/// Level of "hear myself" (`0.0 ..= 1.5` in the UI, i.e. 0-150 %).
+///
+/// Only the headphones are scaled: the virtual output keeps the voice at the level
+/// the slider on the sounds does not touch, so the call is never quietened by it.
+#[tauri::command]
+pub fn set_monitor_gain(state: State<'_, AudioEngine>, value: f32) {
+    state.set_monitor_gain(value);
+}
+
 /// Loads a VST2 plugin (.dll) into a slot. Slots are indexed from 0 here (the
 /// protocol and the state files use 0..=9); the window shows them as 1..=10.
 #[tauri::command]

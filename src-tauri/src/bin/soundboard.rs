@@ -17,6 +17,14 @@
 #[path = "../ipc.rs"]
 #[allow(dead_code)] // shared with `lib.rs`, which uses everything here
 mod ipc;
+// The text side of a hotkey (`"Ctrl+Shift+1"`): shared with `lib.rs`, which
+// validates the bindings the settings popup stores.
+#[path = "../hotkey_text.rs"]
+mod hotkey_text;
+// Application settings shared with `lib.rs` (the gear popup writes them, this
+// process applies them: the binds below and the colour scheme in the page).
+#[path = "../app_settings.rs"]
+mod app_settings;
 #[path = "../routing.rs"]
 #[allow(dead_code)] // shared with `lib.rs`, which writes the file
 mod routing;
@@ -107,11 +115,24 @@ struct LibraryUpdate {
 }
 
 /// Hands the current bindings to the hotkey thread and returns its complaints.
+///
+/// One table carries both kinds of hotkey: the sounds (their id is the index in the
+/// library) and the actions from the settings popup (ids from
+/// [`hotkeys::ACTION_BASE`]). Re-registering everything on every change is cheap -
+/// a few system calls - and leaves no room for a stale binding.
 fn sync_hotkeys(app: &tauri::AppHandle) -> Vec<String> {
     let Some(service) = app.try_state::<hotkeys::Service>() else {
         return Vec::new();
     };
-    let bindings = app.state::<Soundboard>().bindings();
+    let mut bindings = app.state::<Soundboard>().bindings();
+    if let Some(settings) = app.try_state::<app_settings::Settings>() {
+        for (action, text) in settings.get().bindings {
+            let (Some(id), Ok(hotkey)) = (hotkeys::action_id(&action), hotkeys::parse(&text)) else {
+                continue;
+            };
+            bindings.push((id, hotkey));
+        }
+    }
     service.apply(bindings)
 }
 
@@ -148,6 +169,28 @@ fn set_hotkey(
 ) -> Result<LibraryUpdate, String> {
     let sounds = app.state::<Soundboard>().set_hotkey(id, hotkey)?;
     Ok(update(&app, sounds))
+}
+
+/// Binds an action hotkey (`toggle_track` today) or clears it with `null`.
+///
+/// This process is the one that registers hotkeys, so it answers with the errors:
+/// unlike a per-sound binding, an action binding can be refused by Windows because
+/// another application already owns the combination.
+#[tauri::command]
+fn set_app_binding(
+    app: tauri::AppHandle,
+    state: State<'_, app_settings::Settings>,
+    action: String,
+    hotkey: Option<String>,
+) -> Result<app_settings::BindingResult, String> {
+    let settings = state.set_binding(&action, hotkey.as_deref())?;
+    // Register before answering: the popup shows what the system actually did.
+    let errors = sync_hotkeys(&app);
+    app_settings::broadcast();
+    Ok(app_settings::BindingResult {
+        bindings: settings.bindings,
+        errors,
+    })
 }
 
 /// Walks the folder off the UI thread and adds everything it finds - the "I have a
@@ -249,6 +292,7 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(Soundboard::new())
+        .manage(app_settings::Settings::new("soundboard"))
         .setup(|app| {
             // Open the cable right away: the stream has to be there before the
             // first click, and its negotiated rate is what files are decoded to.
@@ -258,14 +302,22 @@ fn main() {
 
             // Hotkeys live in this process: registration runs on its own thread with
             // a message loop (RegisterHotKey is thread-bound), and presses arrive on
-            // a channel that a small dispatcher turns into `play_track` calls.
+            // a channel that a small dispatcher turns into sound or action calls.
             match hotkeys::Service::start() {
                 Ok((service, presses)) => {
                     app.manage(service);
                     let handle = app.handle().clone();
                     std::thread::spawn(move || {
                         for id in presses {
-                            if let Err(err) = handle.state::<Soundboard>().play_track(id) {
+                            let soundboard = handle.state::<Soundboard>();
+                            // Ids above `ACTION_BASE` are transport actions from the
+                            // settings popup, everything below is a sound in the grid.
+                            let result = match hotkeys::action_name(id) {
+                                Some(hotkeys::ACTION_TOGGLE_TRACK) => soundboard.toggle_track(),
+                                Some(_) => Ok(()),
+                                None => soundboard.play_track(id),
+                            };
+                            if let Err(err) = result {
                                 eprintln!("[soundboard] hotkey #{id}: {err}");
                             }
                         }
@@ -278,6 +330,15 @@ fn main() {
                 }
                 Err(err) => eprintln!("[soundboard] hotkeys unavailable: {err}"),
             }
+
+            // The colour scheme is shared with the DSP window, and the extra bindings
+            // are applied by this process: re-read the file when the other window
+            // writes it, and re-register so a binding edited there takes effect.
+            app_settings::watch(app.handle(), |handle| {
+                for error in sync_hotkeys(handle) {
+                    eprintln!("[soundboard] hotkey: {error}");
+                }
+            });
 
             // The DSP window fires this when its "Soundboard" tab is clicked.
             if let Some(window) = app.get_webview_window("main") {
@@ -304,6 +365,15 @@ fn main() {
             remove_sound,
             set_hotkey,
             scan_folder,
+            app_settings::app_settings_snapshot,
+            app_settings::set_app_appearance,
+            app_settings::save_app_preset,
+            app_settings::apply_app_preset,
+            app_settings::delete_app_preset,
+            app_settings::pick_wallpaper,
+            app_settings::clear_wallpaper,
+            app_settings::app_wallpaper,
+            set_app_binding,
             set_devices,
             set_master,
             set_monitor_gain,

@@ -43,6 +43,251 @@
 
   --topbar-h: 58px;
   --ease: cubic-bezier(0.2, 0.6, 0.3, 1);
+
+  /* Repaintable pieces. Components use these directly instead of literal colours,
+     so a theme can repaint the whole window without touching a single rule. */
+  --surface-deep: #202226;
+  --scroll-thumb: #3b3e45;
+  --scroll-thumb-hover: #4d515a;
+  --knob: #8b909a;
+  --knob-hover: #a8adb7;
+  --fader: #f2f4f8;
+  --placeholder: #6f747d;
+  --warn: #f0b354;
+  --good: #57f287;
+  --good-mid: #23a55a;
+  --good-dark: #1a8f4c;
+  --good-glow: rgba(35, 165, 90, 0.5);
+  --good-peak: #b8ffd0;
+  --idle-dot: #565a62;
+  --accent-light: #8f9bff;
+  --accent-glow: rgba(88, 101, 242, 0.16);
+  --accent-glow-soft: rgba(88, 101, 242, 0.07);
+  --accent-shadow: rgba(88, 101, 242, 0.22);
+  --accent-shadow-strong: rgba(88, 101, 242, 0.32);
+  /* Text and knobs that sit *on* the accent colour. White for every theme but the
+     monochrome one, where the accent itself is white. */
+  --accent-contrast: #ffffff;
+
+  /* Pieces the colour pickers name one by one (`COLOR_TOKENS` in app_settings.rs).
+     Each one is a real colour, not `var(something)`: that is what lets the picker
+     show the colour the window is actually painted with. */
+  --brand: #e7e9ee;
+  --tile: #2b2d32;
+  --slider: #5865f2;
+  /* The header strip. Translucent on purpose: it is meant to sit over the content
+     (and over a wallpaper) as a pane of glass, so the theme decides the colour and
+     the last alpha decides the glass. */
+  --topbar: rgba(26, 27, 30, 0.82);
+
+  /* Wallpaper (a picture the user picked): the layer, its blur and how much of a
+     wash covers it so the text stays readable. `--wallpaper-wash` is an RGB triple
+     because the alpha comes from `--wallpaper-dim` (rgba() takes it as a number). */
+  --wallpaper: none;
+  --wallpaper-blur: 12px;
+  --wallpaper-dim: 0.45;
+  --wallpaper-wash: 8, 9, 12;
+  --wallpaper-size: cover;
+  --wallpaper-repeat: no-repeat;
+  --wallpaper-zoom: 1;
+  --wallpaper-position: center;
+}
+
+/* --- Appearance -----------------------------------------------------------
+   Chosen in the gear popup (`settings.js`) and stored in
+   `%LOCALAPPDATA%\kenku\settings.json`, so the DSP window and the sound panel
+   always look the same. The `:root` block above *is* the classic dark theme, which
+   means a window looks right even before the file has been read. */
+
+:root[data-theme="midnight"] {
+  --bg: #101218;
+  --surface: #161922;
+  --surface-2: #1c2029;
+  --surface-3: #232833;
+  --surface-deep: #13161d;
+  --border: #262b36;
+  --border-strong: #3a4150;
+  --text: #e6e9f2;
+  --text-dim: #b3b9c7;
+  --muted: #848b9a;
+  --scroll-thumb: #2b3140;
+  --scroll-thumb-hover: #3a4254;
+  --knob: #7c8496;
+  --knob-hover: #9aa2b3;
+  --fader: #eef1f8;
+  --placeholder: #666d7c;
+  --idle-dot: #4a5162;
+  --brand: #e6e9f2;
+  --tile: #1c2029;
+  --topbar: rgba(16, 18, 24, 0.82);
+  --wallpaper-wash: 5, 6, 9;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --shadow-2: 0 20px 54px rgba(0, 0, 0, 0.65);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eceef4;
+  --surface: #ffffff;
+  --surface-2: #f5f6fa;
+  --surface-3: #e7e9f1;
+  --surface-deep: #f8f9fc;
+  --border: #dde0e9;
+  --border-strong: #c4c9d6;
+  --text: #191b21;
+  --text-dim: #3d424d;
+  --muted: #6a6f7c;
+  --scroll-thumb: #c6cbd7;
+  --scroll-thumb-hover: #aeb4c2;
+  --knob: #ffffff;
+  --knob-hover: #f2f4f9;
+  --fader: #ffffff;
+  --placeholder: #9aa0ad;
+  --warn: #b45309;
+  --good: #12864a;
+  --good-mid: #16a34a;
+  --good-dark: #0f7a3d;
+  --good-glow: rgba(22, 163, 74, 0.3);
+  --good-peak: #86efac;
+  --idle-dot: #b4bac6;
+  --brand: #191b21;
+  --tile: #e7e9f1;
+  /* White, like the surfaces it sits on: on this theme a grey header was the one
+     thing that did not belong. */
+  --topbar: rgba(255, 255, 255, 0.88);
+  --wallpaper-wash: 247, 248, 251;
+  --shadow-1: 0 1px 2px rgba(24, 28, 38, 0.08);
+  --shadow-2: 0 18px 48px rgba(24, 28, 38, 0.2);
+  --accent-glow: rgba(88, 101, 242, 0.12);
+  --accent-glow-soft: rgba(88, 101, 242, 0.06);
+}
+
+/* Accents only repaint the accent family - everything else is the theme's job. */
+:root[data-accent="teal"] {
+  --accent: #14b8a6;
+  --slider: #14b8a6;
+  --accent-hover: #2dd4bf;
+  --accent-press: #0f9488;
+  --accent-soft: rgba(20, 184, 166, 0.18);
+  --accent-line: rgba(20, 184, 166, 0.45);
+  --accent-light: #5eead4;
+  --accent-glow: rgba(20, 184, 166, 0.14);
+  --accent-glow-soft: rgba(20, 184, 166, 0.06);
+  --accent-shadow: rgba(20, 184, 166, 0.22);
+  --accent-shadow-strong: rgba(20, 184, 166, 0.32);
+}
+
+:root[data-accent="rose"] {
+  --accent: #f43f5e;
+  --slider: #f43f5e;
+  --accent-hover: #fb7185;
+  --accent-press: #be123c;
+  --accent-soft: rgba(244, 63, 94, 0.16);
+  --accent-line: rgba(244, 63, 94, 0.45);
+  --accent-light: #fda4af;
+  --accent-glow: rgba(244, 63, 94, 0.13);
+  --accent-glow-soft: rgba(244, 63, 94, 0.06);
+  --accent-shadow: rgba(244, 63, 94, 0.2);
+  --accent-shadow-strong: rgba(244, 63, 94, 0.3);
+}
+
+:root[data-accent="amber"] {
+  --accent: #f59e0b;
+  --slider: #f59e0b;
+  --accent-hover: #fbbf24;
+  --accent-press: #b45309;
+  --accent-soft: rgba(245, 158, 11, 0.18);
+  --accent-line: rgba(245, 158, 11, 0.45);
+  --accent-light: #fcd34d;
+  --accent-glow: rgba(245, 158, 11, 0.14);
+  --accent-glow-soft: rgba(245, 158, 11, 0.06);
+  --accent-shadow: rgba(245, 158, 11, 0.2);
+  --accent-shadow-strong: rgba(245, 158, 11, 0.3);
+}
+
+/* --- True Dark ------------------------------------------------------------
+   Two colours, and only two: black and white. The surfaces are black, the text and
+   the accent are white, and everything in between is the same white laid over the
+   black (thin lines, translucent labels) - no hue is allowed in.
+   
+   This block sits *after* the accent themes so a white accent wins here even if an
+   accent was picked before; the popup disables the accent chips in this theme for the
+   same reason. Text drawn on the accent (`--accent-contrast`) is black, because the
+   accent is white. */
+
+:root[data-theme="true-dark"] {
+  color-scheme: dark;
+
+  --bg: #000000;
+  --surface: #000000;
+  --surface-2: #000000;
+  --surface-3: #000000;
+  --surface-deep: #000000;
+  --border: rgba(255, 255, 255, 0.32);
+  --border-strong: rgba(255, 255, 255, 0.72);
+
+  --text: #ffffff;
+  --text-dim: rgba(255, 255, 255, 0.86);
+  --muted: rgba(255, 255, 255, 0.62);
+
+  --accent: #ffffff;
+  --accent-hover: #ffffff;
+  --accent-press: rgba(255, 255, 255, 0.72);
+  --accent-soft: rgba(255, 255, 255, 0.12);
+  --accent-line: rgba(255, 255, 255, 0.45);
+  --accent-light: #ffffff;
+  --accent-glow: rgba(255, 255, 255, 0.1);
+  --accent-glow-soft: rgba(255, 255, 255, 0.05);
+  --accent-shadow: rgba(255, 255, 255, 0.16);
+  --accent-shadow-strong: rgba(255, 255, 255, 0.24);
+  --accent-contrast: #000000;
+
+  /* Signals are white as well: a red "remove" would be a third colour. */
+  --danger: #ffffff;
+  --danger-soft: rgba(255, 255, 255, 0.14);
+  --warn: #ffffff;
+  --good: #ffffff;
+  --good-mid: rgba(255, 255, 255, 0.8);
+  --good-dark: rgba(255, 255, 255, 0.6);
+  --good-glow: rgba(255, 255, 255, 0.32);
+  --good-peak: #ffffff;
+
+  --scroll-thumb: rgba(255, 255, 255, 0.24);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.44);
+  --knob: rgba(255, 255, 255, 0.55);
+  --knob-hover: rgba(255, 255, 255, 0.75);
+  --fader: #ffffff;
+  --placeholder: rgba(255, 255, 255, 0.45);
+  --idle-dot: rgba(255, 255, 255, 0.35);
+
+  --brand: #ffffff;
+  --tile: #000000;
+  --slider: #ffffff;
+  --topbar: rgba(0, 0, 0, 0.82);
+
+  --wallpaper-wash: 0, 0, 0;
+  --shadow-1: none;
+  --shadow-2: 0 18px 48px rgba(255, 255, 255, 0.14);
+}
+
+/* A black tile cannot be brightened by `filter`, so the hover is a white film -
+   the only "lighter" this theme has. */
+:root[data-theme="true-dark"] .sound-tile:hover {
+  box-shadow: inset 0 0 0 999px rgba(255, 255, 255, 0.1);
+}
+
+/* Compact density: shorter bar, tighter cards and tiles. Set by `settings.js`. */
+.is-compact {
+  --topbar-h: 50px;
+}
+
+.is-compact .card {
+  padding: 10px 12px 12px;
+  gap: 9px;
+}
+
+.is-compact .sound-tile {
+  padding: 8px 10px;
 }
 
 * {
@@ -64,9 +309,58 @@ body {
 html {
   background: var(--bg);
   background-image:
-    radial-gradient(900px 420px at 50% -12%, rgba(88, 101, 242, 0.16), transparent 62%),
-    radial-gradient(700px 380px at 100% 0%, rgba(88, 101, 242, 0.07), transparent 60%);
+    radial-gradient(900px 420px at 50% -12%, var(--accent-glow), transparent 62%),
+    radial-gradient(700px 380px at 100% 0%, var(--accent-glow-soft), transparent 60%);
   background-repeat: no-repeat;
+}
+
+/* --- Wallpaper -----------------------------------------------------------
+   The picture the user picked in the gear popup. It lives on its own layer behind
+   everything (a `::before` of `<html>`, so it does not scroll with the content),
+   blurred by `--wallpaper-blur` and covered by a wash of `--wallpaper-dim`, which is
+   what keeps the text readable over a bright photo.
+
+   `--wallpaper-size` / `--wallpaper-repeat` come from the "Fit" setting - a photo is
+   almost never exactly the size of the window, and "it just sits there in the
+   middle, small" is not a background. The extra 1.08 in the transform hides the
+   soft edge a blur leaves inside the window; `--wallpaper-zoom` is the user's. */
+html::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: -1;
+  background-image:
+    linear-gradient(
+      rgba(var(--wallpaper-wash), var(--wallpaper-dim)),
+      rgba(var(--wallpaper-wash), var(--wallpaper-dim))
+    ),
+    var(--wallpaper);
+  /* Per layer: the wash always covers the window, the picture follows the settings. */
+  background-size:
+    cover,
+    var(--wallpaper-size, cover);
+  background-repeat:
+    no-repeat,
+    var(--wallpaper-repeat, no-repeat);
+  background-position:
+    center,
+    var(--wallpaper-position, center);
+  filter: blur(var(--wallpaper-blur));
+  transform: scale(calc(1.08 * var(--wallpaper-zoom, 1)));
+  opacity: 0;
+  transition: opacity 0.2s var(--ease);
+  pointer-events: none;
+}
+
+html.has-wallpaper::before {
+  opacity: 1;
+}
+
+/* The picture replaces the accent glow: two backgrounds would fight each other. */
+html.has-wallpaper {
+  background-image: none;
 }
 
 body {
@@ -108,14 +402,14 @@ html.is-window-hidden body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #3b3e45;
+  background: var(--scroll-thumb);
   border: 2px solid transparent;
   border-radius: 999px;
   background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #4d515a;
+  background: var(--scroll-thumb-hover);
   background-clip: padding-box;
 }
 
@@ -134,7 +428,10 @@ html.is-window-hidden body {
   justify-content: flex-start;
   gap: 16px;
   padding: 0 20px;
-  background: rgba(26, 27, 30, 0.82);
+  /* Per theme, and pickable: a header that ignores the theme is the one strip of the
+     window that cannot follow it (it used to be a fixed dark grey, which looked
+     broken in the light theme). */
+  background: var(--topbar);
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(14px);
 }
@@ -151,6 +448,7 @@ html.is-window-hidden body {
   font-weight: 700;
   letter-spacing: 0.2em;
   line-height: 1;
+  color: var(--brand);
 }
 
 .brand-name .accent {
@@ -210,7 +508,7 @@ html.is-window-hidden body {
 }
 
 .tab.is-active {
-  color: #fff;
+  color: var(--accent-contrast);
   background: var(--accent);
   box-shadow: var(--shadow-1);
 }
@@ -244,7 +542,7 @@ html.is-window-hidden body {
 /* --- Cards --------------------------------------------------------------- */
 
 .card {
-  background: linear-gradient(180deg, var(--surface) 0%, #202226 100%);
+  background: linear-gradient(180deg, var(--surface) 0%, var(--surface-deep) 100%);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 14px 16px 16px;
@@ -300,6 +598,20 @@ html.is-window-hidden body {
   color: var(--muted);
 }
 
+/* A field label with its live value on the right - the volume sliders show their
+   percentage there, so "half way down the track" is never a guess. */
+.field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.field-head .value {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
 .field-hint {
   font-size: 11px;
   color: var(--muted);
@@ -307,7 +619,7 @@ html.is-window-hidden body {
 }
 
 .field-hint.warn {
-  color: #f0b354;
+  color: var(--warn);
 }
 
 .field-hint:empty {
@@ -383,7 +695,21 @@ select option {
 }
 
 .text-input::placeholder {
-  color: #6f747d;
+  color: var(--placeholder);
+}
+
+.monitor-gain {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: -2px;
+}
+
+.monitor-gain-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 /* --- Switches ------------------------------------------------------------ */
@@ -422,7 +748,7 @@ select option {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #8b909a;
+  background: var(--knob);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   transition: transform 0.16s var(--ease), background-color 0.16s var(--ease);
 }
@@ -434,11 +760,11 @@ select option {
 
 .switch input:checked + .switch-track::after {
   transform: translateX(18px);
-  background: #ffffff;
+  background: var(--accent-contrast);
 }
 
 .switch:hover .switch-track::after {
-  background: #a8adb7;
+  background: var(--knob-hover);
 }
 
 .switch input:checked ~ .switch-label {
@@ -476,7 +802,7 @@ input[type="range"]::-webkit-slider-runnable-track {
   border-radius: 999px;
   background: linear-gradient(
     90deg,
-    var(--accent) 0 var(--fill),
+    var(--slider) 0 var(--fill),
     var(--surface-3) var(--fill) 100%
   );
 }
@@ -488,8 +814,8 @@ input[type="range"]::-webkit-slider-thumb {
   height: 16px;
   margin-top: -5px;
   border-radius: 50%;
-  background: #f2f4f8;
-  border: 2px solid var(--accent);
+  background: var(--fader);
+  border: 2px solid var(--slider);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
   transition: transform 0.12s var(--ease), box-shadow 0.12s var(--ease);
 }
@@ -509,15 +835,15 @@ input[type="range"]::-moz-range-track {
 input[type="range"]::-moz-range-progress {
   height: 6px;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--slider);
 }
 
 input[type="range"]::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: #f2f4f8;
-  border: 2px solid var(--accent);
+  background: var(--fader);
+  border: 2px solid var(--slider);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
 }
 
@@ -554,7 +880,7 @@ input[type="range"]::-moz-range-thumb {
   height: 100%;
   width: 0%;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--accent), #8f9bff);
+  background: linear-gradient(90deg, var(--accent), var(--accent-light));
   box-shadow: 0 0 8px var(--accent-line);
   transition: width 0.1s linear;
 }
@@ -617,8 +943,8 @@ input[type="range"]::-moz-range-thumb {
   left: 0;
   width: 0%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #1a8f4c 0%, #23a55a 55%, #57f287 100%);
-  box-shadow: 0 0 10px rgba(35, 165, 90, 0.5);
+  background: linear-gradient(90deg, var(--good-dark) 0%, var(--good-mid) 55%, var(--good) 100%);
+  box-shadow: 0 0 10px var(--good-glow);
 }
 
 .mic-meter-peak {
@@ -628,7 +954,7 @@ input[type="range"]::-moz-range-thumb {
   left: 0;
   width: 2px;
   border-radius: 2px;
-  background: #b8ffd0;
+  background: var(--good-peak);
   transform: translateX(-1px);
   opacity: 0;
   transition: opacity 0.3s var(--ease);
@@ -646,7 +972,7 @@ input[type="range"]::-moz-range-thumb {
 }
 
 .mic-meter-label.is-live {
-  color: #57f287;
+  color: var(--good);
   font-weight: 600;
 }
 
@@ -658,7 +984,7 @@ input[type="range"]::-moz-range-thumb {
 
 /* The microphone could not be opened for the test. */
 .mic-meter-label.is-warn {
-  color: #f0b354;
+  color: var(--warn);
   font-weight: 600;
 }
 
@@ -706,14 +1032,14 @@ input[type="range"]::-moz-range-thumb {
 .btn-primary {
   background: linear-gradient(180deg, var(--accent-hover), var(--accent));
   border-color: transparent;
-  color: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 16px rgba(88, 101, 242, 0.22);
+  color: var(--accent-contrast);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 16px var(--accent-shadow);
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: linear-gradient(180deg, #7d87f9, var(--accent-hover));
+  background: linear-gradient(180deg, var(--accent-light), var(--accent-hover));
   border-color: transparent;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.35), 0 10px 22px rgba(88, 101, 242, 0.32);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.35), 0 10px 22px var(--accent-shadow-strong);
 }
 
 .btn-primary:active:not(:disabled) {
@@ -765,7 +1091,7 @@ input[type="range"]::-moz-range-thumb {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #565a62;
+  background: var(--idle-dot);
   transition: background-color 0.16s var(--ease), box-shadow 0.16s var(--ease);
 }
 
@@ -1302,7 +1628,7 @@ body.slot-dragging * {
   flex-direction: column;
   gap: 12px;
   padding: 18px;
-  background: linear-gradient(180deg, #26282d 0%, #202226 100%);
+  background: linear-gradient(180deg, var(--surface-2) 0%, var(--surface) 100%);
   border: 1px solid var(--border-strong);
   border-radius: 16px;
   box-shadow: var(--shadow-2);
@@ -1311,6 +1637,11 @@ body.slot-dragging * {
 
 .modal.is-narrow {
   max-width: 420px;
+}
+
+/* The settings popup: a section list on the left, its content on the right. */
+.modal.is-wide {
+  max-width: 780px;
 }
 
 .modal-header {
@@ -1430,7 +1761,7 @@ body.slot-dragging * {
   height: 100%;
   width: 0%;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--accent), #9aa4ff);
+  background: linear-gradient(90deg, var(--accent), var(--accent-light));
   transition: width 0.12s linear;
 }
 
@@ -1531,6 +1862,292 @@ body.slot-dragging * {
   accent-color: var(--accent);
 }
 
+/* --- Settings popup -------------------------------------------------------
+   The gear in front of the name opens `settings.js`, which both windows import.
+   Everything in it is one product's worth of settings: appearance for both, the
+   extra bindings for the panel. */
+
+#settings-btn {
+  margin-right: 2px;
+  font-size: 15px;
+}
+
+.settings-body {
+  display: flex;
+  gap: 16px;
+  min-height: 320px;
+  max-height: min(70vh, 560px);
+}
+
+.settings-nav {
+  flex: none;
+  width: 178px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 12px;
+  border-right: 1px solid var(--border);
+}
+
+.settings-nav-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 8px 10px;
+  text-align: left;
+  font: inherit;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition:
+    background-color 0.12s var(--ease),
+    border-color 0.12s var(--ease),
+    color 0.12s var(--ease);
+}
+
+.settings-nav-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.settings-nav-item.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+.settings-nav-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-nav-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.settings-pane {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-right: 4px;
+  overflow-y: auto;
+}
+
+.settings-heading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.setting-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.setting-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.setting-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.setting-body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.setting-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-dim);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    color 0.12s var(--ease),
+    border-color 0.12s var(--ease),
+    background-color 0.12s var(--ease);
+}
+
+.choice:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.choice.is-active {
+  color: var(--text);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+/* A chip that a theme does not let you change (the accent in True Dark). */
+.choice:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* The accent swatch: the colour the chips are choosing, not the current theme's. */
+.accent-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+
+.accent-dot[data-accent="indigo"] {
+  background: #5865f2;
+}
+
+.accent-dot[data-accent="teal"] {
+  background: #14b8a6;
+}
+
+.accent-dot[data-accent="rose"] {
+  background: #f43f5e;
+}
+
+.accent-dot[data-accent="amber"] {
+  background: #f59e0b;
+}
+
+/* Capture field for an action hotkey (the per-sound one is `.hotkey-capture`). */
+.hotkey-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 220px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  user-select: none;
+}
+
+.hotkey-field.is-set {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  border-style: solid;
+}
+
+.hotkey-field.is-listening {
+  border-color: var(--accent);
+  border-style: solid;
+}
+
+.hotkey-field:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+.hotkey-field-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hotkey-field .btn-icon {
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+}
+
+/* Read-only value in a window that does not own the binding. */
+.hotkey-readout {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.hotkey-readout.is-empty {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.about-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.about-name {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--text);
+}
+
+.about-tagline {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.about-list {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+
+.about-list dt {
+  color: var(--muted);
+}
+
+.about-list dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+
 .sound-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
@@ -1558,18 +2175,21 @@ body.slot-dragging * {
   font: inherit;
   color: var(--text);
   text-align: left;
-  background: var(--surface-2);
+  background: var(--tile);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   cursor: pointer;
   transition:
     background 0.14s var(--ease),
+    filter 0.14s var(--ease),
     border-color 0.14s var(--ease),
     transform 0.06s var(--ease);
 }
 
 .sound-tile:hover {
-  background: var(--surface-3);
+  /* Brighter rather than "the next surface up": the tile colour is the user's, and
+     a hover must not snap it back to a theme colour. */
+  filter: brightness(1.14);
   border-color: var(--border-strong);
 }
 
@@ -1797,3 +2417,155 @@ body.slot-dragging * {
     flex: 1 1 100%;
   }
 }
+
+/* --- Appearance: presets, colour pickers, wallpaper ----------------------- */
+
+/* A saved look is the starting point, so it sits above everything else. */
+.preset-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.preset-row select {
+  flex: 1;
+  width: auto;
+  min-width: 160px;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+/* One row per CSS token the pickers offer. */
+.colour-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px 12px;
+}
+
+.colour-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.colour-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The native swatch button, trimmed down to a square of colour. */
+.colour-input {
+  flex: none;
+  width: 34px;
+  height: 24px;
+  padding: 0;
+  background: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.colour-input::-webkit-color-swatch-wrapper {
+  padding: 2px;
+}
+
+.colour-input::-webkit-color-swatch {
+  border: none;
+  border-radius: 4px;
+}
+
+.colour-input:hover {
+  border-color: var(--accent-line);
+}
+
+.colour-reset {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.colour-reset:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+/* Wallpaper: choose / remove, the thumbnail, and the two sliders under it. */
+.wallpaper-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.wallpaper-thumb {
+  flex: none;
+  width: 96px;
+  height: 54px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background-color: var(--surface-3);
+  background-size: cover;
+  background-position: center;
+}
+
+.wallpaper-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+/* The fit/position pickers: plain selects, but not full width - they are form rows. */
+.wallpaper-fit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-top: 2px;
+}
+
+.wallpaper-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 170px;
+}
+
+.wallpaper-select select {
+  width: auto;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.wallpaper-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
