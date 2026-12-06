@@ -20,6 +20,12 @@ const { invoke } = window.__TAURI__.core;
 /// The popup's sections, in the order they are listed.
 const SECTIONS = [
   {
+    id: "general",
+    title: "General",
+    subtitle: "Startup",
+    render: renderGeneral,
+  },
+  {
     id: "appearance",
     title: "Appearance",
     subtitle: "Both windows",
@@ -323,6 +329,36 @@ function renderPane() {
   // Ranges inside a pane (the wallpaper's blur and wash) start painted, not grey.
   paintSliders(ui.pane);
   ui.pane.scrollTop = scroll;
+}
+
+// --- General -----------------------------------------------------------------
+
+/// The application-wide switches that are not about how the window looks.
+function renderGeneral(pane) {
+  pane.append(
+    switchRow(
+      "Start with Windows",
+      "Launch Kenku when you sign in. The sound panel opens; the DSP window stays in the tray.",
+      Boolean(snapshot?.autostart),
+      setAutostart,
+    ),
+    hint(
+      `The same switch as the tray menu's "Автозагрузка" entry - both read one value from Windows, so Task Manager's Startup tab agrees too.`,
+    ),
+  );
+}
+
+/// Adds or removes the Windows startup entry. The answer carries the state Windows
+/// actually ended up in, so the switch can never disagree with the tray.
+async function setAutostart(enabled) {
+  try {
+    snapshot = await invoke("set_app_autostart", { enabled });
+    renderPane();
+  } catch (err) {
+    // Re-read what Windows kept and show the error underneath it.
+    renderPane();
+    showError(`Could not change the startup entry: ${err}`);
+  }
 }
 
 // --- Appearance --------------------------------------------------------------

@@ -25,6 +25,10 @@ mod hotkey_text;
 // process applies them: the binds below and the colour scheme in the page).
 #[path = "../app_settings.rs"]
 mod app_settings;
+// The Windows startup entry shared with `kenku.exe`: the panel's General tab and
+// the DSP window's tray menu show and edit the same registry value.
+#[path = "../autostart.rs"]
+mod autostart;
 #[path = "../routing.rs"]
 #[allow(dead_code)] // shared with `lib.rs`, which writes the file
 mod routing;
@@ -367,6 +371,7 @@ fn main() {
             scan_folder,
             app_settings::app_settings_snapshot,
             app_settings::set_app_appearance,
+            app_settings::set_app_autostart,
             app_settings::save_app_preset,
             app_settings::apply_app_preset,
             app_settings::delete_app_preset,

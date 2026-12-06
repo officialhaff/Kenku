@@ -24,6 +24,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::autostart;
 use crate::hotkey_text;
 use crate::ipc;
 
@@ -268,6 +269,10 @@ pub struct Snapshot {
     /// The saved looks, by name.
     pub presets: BTreeMap<String, Appearance>,
     pub bindings: BTreeMap<String, String>,
+    /// Whether Windows starts Kenku at sign-in. Read live from the Run key
+    /// (`crate::autostart`) rather than stored here: Task Manager can flip it too,
+    /// and the tray's tick and this switch have to agree with what Windows will do.
+    pub autostart: bool,
     pub app: AppInfo,
 }
 
@@ -309,6 +314,7 @@ impl Settings {
             appearance: settings.appearance,
             presets: settings.presets,
             bindings: settings.bindings,
+            autostart: autostart::is_enabled(),
             app: AppInfo {
                 name: APP_NAME,
                 author: APP_AUTHOR,
@@ -541,6 +547,19 @@ pub fn set_app_appearance(state: State<'_, Settings>, appearance: Appearance) ->
     state.set_appearance(appearance);
     broadcast();
     state.snapshot()
+}
+
+/// Adds or removes the Windows startup entry.
+///
+/// The General tab's switch and the tray's "Автозагрузка" tick are the same thing:
+/// both read the registry (`crate::autostart`), so flipping one here is enough -
+/// `broadcast` wakes this window and the other one, and each repaints from the
+/// registry it re-reads.
+#[tauri::command]
+pub fn set_app_autostart(state: State<'_, Settings>, enabled: bool) -> Result<Snapshot, String> {
+    autostart::set_enabled(enabled)?;
+    broadcast();
+    Ok(state.snapshot())
 }
 
 /// Saves the current look under a name the user picks.

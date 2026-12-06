@@ -1,6 +1,6 @@
 [package]
 name = "kenku"
-version = "1.5.0"
+version = "1.7.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -99,6 +99,8 @@ windows = { version = "0.101", features = [
     # (see `src/soundboard/hotkeys.rs`).
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Gdi",
+    # The per-user Run key behind the startup toggle (`src/autostart.rs`).
+    "Win32_System_Registry",
 ] }
 
 # --- Native folder picker (VST plugin scanning) ---

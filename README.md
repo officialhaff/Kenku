@@ -228,13 +228,23 @@ the plugin chain is reloaded from the saved paths.
 ## Settings (the gear)
 
 Both windows carry the same gear, in front of the name: it opens one popup, drawn
-from a section registry in `src/settings.js` (imported by both pages), and everything
-it edits lives in one file - `%LOCALAPPDATA%\kenku\settings.json`
-(`src-tauri/src/app_settings.rs`). Appearance is shared by definition (the two
+from a section registry in `src/settings.js` (imported by both pages), and almost
+everything it edits lives in one file - `%LOCALAPPDATA%\kenku\settings.json`
+(`src-tauri/src/app_settings.rs`). The startup entry is the exception: it lives in
+the Windows registry (`src-tauri/src/autostart.rs`) because that is where Windows
+starts it from, and the tray's tick and the General tab read the same value, so
+they always agree. Appearance is shared by definition (the two
 windows are two tabs of one product); a section may be tied to one side, and the
 extra hotkeys are the sound panel's, because that process is the one that registers
 them.
 
+* **General** - one switch, `Start with Windows`: it adds or removes the
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value that launches
+  `kenku.exe` at sign-in. It is the same state as the tray menu's
+  `Автозагрузка` entry (README below): both read the registry, and flipping either
+  one broadcasts the change so the other window repaints. Task Manager's Startup
+  tab also lists the value, and disabling it there is reflected here because the
+  registry - not the settings file - is the source of truth.
 * **Appearance** - the base palette (theme `True Dark` / `dark` / `midnight` /
   `light`, accent `indigo` / `teal` / `rose` / `amber`, a `compact` density) **plus a
   colour picker per piece**: background, cards, panels, **the header strip**, borders,
@@ -313,6 +323,7 @@ window shows.
 | `src-tauri/src/routing.rs` | the device routing the DSP window hands to the panel |
 | `src-tauri/src/ipc.rs` | named events that let the two windows bring each other forward |
 | `src-tauri/src/tray.rs` | tray icon and menu; its entries bring the two windows up |
+| `src-tauri/src/autostart.rs` | the Windows startup entry (`HKCU\...\Run`) behind the General tab and the tray tick |
 | `src-tauri/src/window_fade.rs` | the fade shared by both windows: hide after `window-hide`, restore with `window-show` |
 | `src-tauri/src/window_hook.rs` | Win32 window-procedure hook that turns a minimize into a fade-out (both windows) |
 | `src/` | vanilla HTML/CSS/JS UI (`index.html` = DSP, `soundboard.html` = panel) |
@@ -378,7 +389,9 @@ window shows.
   menu is the two halves of the product plus the way out - `DSP` (this window; a
   double click on the icon does the same), `Soundboard` (the panel: started if it is
   not up, then brought forward, and this window steps aside exactly as the tab
-  does) and `Закрыть приложение`, the one entry that really quits - it shuts the VST
+  does), `Автозагрузка` (a tick that adds or removes the Windows startup entry -
+  the same state as the General tab's switch) and `Закрыть приложение`, the one
+  entry that really quits - it shuts the VST
   host down cleanly on the way out. The transport is deliberately *not* in the menu:
   Start/Stop belong next to the device pickers they use.
   Quitting closes the window first and lets the app exit when the last window is

@@ -15,15 +15,17 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tauri::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Wry};
 
+use crate::autostart;
 use crate::window_fade;
 
 /// Menu item ids, as they arrive in [`MenuEvent::id`].
 const ITEM_DSP: &str = "tray-dsp";
 const ITEM_SOUNDBOARD: &str = "tray-soundboard";
+const ITEM_AUTOSTART: &str = "tray-autostart";
 const ITEM_QUIT: &str = "tray-quit";
 
 /// Identifier of the tray icon inside Tauri (not the text in the tray; the
@@ -40,15 +42,37 @@ pub struct QuitRequested(pub AtomicBool);
 /// window is safe - there is an icon to bring it back.
 pub struct Tray;
 
+/// The startup entry's tick, kept so a change made elsewhere (the settings
+/// switch in either window) can repaint the menu without rebuilding it.
+pub struct AutostartEntry(pub CheckMenuItem<Wry>);
+
 /// Builds the tray icon and its menu. Call from `Builder::setup`, where the
 /// icons from `tauri.conf.json` are already available.
 pub fn setup(app: &App) -> tauri::Result<()> {
     let dsp = MenuItem::with_id(app, ITEM_DSP, "DSP", true, None::<&str>)?;
     let soundboard = MenuItem::with_id(app, ITEM_SOUNDBOARD, "Soundboard", true, None::<&str>)?;
-    let separator = PredefinedMenuItem::separator(app)?;
+    let before_autostart = PredefinedMenuItem::separator(app)?;
+    // The same value the General tab's switch edits (`crate::autostart`): a tick
+    // here and the switch there are two views of one registry entry.
+    let autostart_item = CheckMenuItem::with_id(
+        app,
+        ITEM_AUTOSTART,
+        "Автозагрузка",
+        true,
+        autostart::is_enabled(),
+        None::<&str>,
+    )?;
+    let before_quit = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, ITEM_QUIT, "Закрыть приложение", true, None::<&str>)?;
 
-    let items: [&dyn IsMenuItem<Wry>; 4] = [&dsp, &soundboard, &separator, &quit];
+    let items: [&dyn IsMenuItem<Wry>; 6] = [
+        &dsp,
+        &soundboard,
+        &before_autostart,
+        &autostart_item,
+        &before_quit,
+        &quit,
+    ];
     let menu = Menu::with_items(app, &items)?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
@@ -77,6 +101,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     }
 
     builder.build(app)?;
+    app.manage(AutostartEntry(autostart_item));
     app.manage(Tray);
     Ok(())
 }
@@ -91,8 +116,32 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
                 eprintln!("[app] soundboard did not open: {err}");
             }
         }
+        ITEM_AUTOSTART => toggle_autostart(app),
         ITEM_QUIT => quit(app),
         _ => {}
+    }
+}
+
+/// Flips the startup entry from the tray.
+///
+/// The tick is repainted from the registry afterwards (never from the requested
+/// value), so a refused write - a locked-down registry, say - leaves the menu
+/// showing the truth. `broadcast` then makes the General tab's switch follow.
+fn toggle_autostart(app: &AppHandle) {
+    if let Err(err) = autostart::set_enabled(!autostart::is_enabled()) {
+        eprintln!("[app] autostart: {err}");
+    }
+    sync_autostart(app);
+    crate::app_settings::broadcast();
+}
+
+/// Brings the tray's tick in line with Windows.
+///
+/// Called after a change made here or in either window's settings; a no-op in a
+/// process without a tray (the panel has none).
+pub fn sync_autostart(app: &AppHandle) {
+    if let Some(entry) = app.try_state::<AutostartEntry>() {
+        let _ = entry.0.set_checked(autostart::is_enabled());
     }
 }
 

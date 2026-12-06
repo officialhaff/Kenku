@@ -5,6 +5,7 @@ pub mod tray;
 pub mod window_fade;
 pub mod window_hook;
 pub mod app_settings;
+pub mod autostart;
 pub mod hotkey_text;
 
 use std::sync::atomic::Ordering;
@@ -244,7 +245,9 @@ pub fn run() {
 
             // The colour scheme and the extra bindings live in one file both windows
             // read; this re-reads it when the panel writes it and tells the page.
-            app_settings::watch(app.handle(), |_| {});
+            // The tray's startup tick follows the same signal: the General tab's
+            // switch and the menu entry are two views of one registry value.
+            app_settings::watch(app.handle(), |handle| tray::sync_autostart(handle));
 
             // The panel is what most people open the app for, so it comes up first
             // and this window stays hidden (its config says `visible: false`); the
@@ -320,6 +323,7 @@ pub fn run() {
             save_routing,
             app_settings::app_settings_snapshot,
             app_settings::set_app_appearance,
+            app_settings::set_app_autostart,
             app_settings::save_app_preset,
             app_settings::apply_app_preset,
             app_settings::delete_app_preset,
