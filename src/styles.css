@@ -129,7 +129,9 @@ html.is-window-hidden body {
   height: var(--topbar-h);
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  /* Brand and the panel tabs sit together on the left, the transport is pushed
+     to the right by `.topbar-actions { margin-left: auto }`. */
+  justify-content: flex-start;
   gap: 16px;
   padding: 0 20px;
   background: rgba(26, 27, 30, 0.82);
@@ -169,6 +171,53 @@ html.is-window-hidden body {
   display: flex;
   align-items: center;
   gap: 10px;
+  /* The transport stays on the right now that the tabs live next to the brand. */
+  margin-left: auto;
+}
+
+/* --- Panel tabs (DSP / Soundboard) ---------------------------------------- */
+
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+
+.tab {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 6px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition:
+    background 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+.tab:hover {
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+.tab.is-active {
+  color: #fff;
+  background: var(--accent);
+  box-shadow: var(--shadow-1);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
 }
 
 /* --- Workspace ------------------------------------------------------------ */
@@ -1459,6 +1508,113 @@ body.slot-dragging * {
     animation-duration: 0.001ms !important;
     transition-duration: 0.001ms !important;
   }
+}
+
+/* --- Soundboard ----------------------------------------------------------- */
+
+.master {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.master input {
+  width: 104px;
+  accent-color: var(--accent);
+}
+
+.sound-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.sound-tile {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 64px;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  transition:
+    background 0.14s var(--ease),
+    border-color 0.14s var(--ease),
+    transform 0.06s var(--ease);
+}
+
+.sound-tile:hover {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.sound-tile:active {
+  transform: scale(0.985);
+}
+
+/* A click flashes the tile: there is no per-sound progress bar, but the user has
+   to see that the click landed. */
+.sound-tile.is-playing {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.sound-tile:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 1px;
+}
+
+.sound-tile-name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
+.sound-tile-folder {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sound-empty {
+  margin-top: 12px;
+  padding: 22px 16px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+/* The filter box sits between the load row and the grid. */
+#search {
+  margin-top: 8px;
+}
+
+/* Range inputs that are not part of the tab strip (mic level). */
+.field input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
 }
 
 /* --- Responsive ---------------------------------------------------------- */

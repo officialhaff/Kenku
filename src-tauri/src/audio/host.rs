@@ -970,7 +970,10 @@ fn read_stdout(
 
 /// Assigns a process to a Job Object with `KILL_ON_JOB_CLOSE`, so the OS
 /// terminates it when this process exits (even on a hard kill).
-fn kill_child_on_exit(pid: u32) {
+///
+/// `pub(crate)` because the soundboard process gets the same treatment in
+/// `lib.rs` - one kill rule for every helper we spawn.
+pub(crate) fn kill_child_on_exit(pid: u32) {
     unsafe {
         let Ok(job) = CreateJobObjectW(None, PCWSTR::null()) else {
             return;

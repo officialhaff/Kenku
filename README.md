@@ -127,6 +127,61 @@ The **Cable** meter in the Audio panel shows the level arriving on the cable's
 recording side - exactly what the other application records. If it moves while
 you speak, the routing works.
 
+## Sound panel (soundboard)
+
+The `Soundboard` tab next to the title starts a **second program**,
+`kenku-soundboard.exe`: its own Tauri application (`src-tauri/soundboard/tauri.conf.json`,
+its own `identifier`, therefore its own WebView2 profile) with its own audio
+streams. Sounds go straight into the virtual cable whether or not the voice
+pipeline is running, and a crash there cannot take the voice down - which is the
+whole reason it is a separate process.
+
+* **What the panel takes from the app:** only the routing. The DSP window mirrors
+  the microphone / monitor / cable choice into
+  `%LOCALAPPDATA%\kenku\routing.json`, and the panel reads it on startup and
+  whenever it is shown. Volume, library and device overrides belong to the panel.
+* **Its own settings survive a restart.** The three levels (sounds on the cable,
+  headphones, microphone), the monitor device, the passthrough switch and the last
+  folder live in `%LOCALAPPDATA%\kenku\soundboard.json` - written on every change,
+  read at startup. `routing.json` stays the DSP window's file; the panel never
+  writes it.
+* **Library:** point it at a folder. The scan is recursive, case-insensitive and
+  skips junctions, so a link to `AppData` cannot loop. Nothing is decoded until
+  the first click, so a 5 000-file folder is listed in a few hundred milliseconds.
+* **Formats:** mp3, m4a/aac, flac, ogg/vorbis, wav, aiff, alac - pure Rust through
+  `symphonia` with the codec features enabled in `Cargo.toml`. **Opus is not
+  supported** (the crate has no Opus decoder), and the panel does not pretend
+  otherwise.
+* **One stream, many voices:** the cable stream is opened once and fed silence
+  while nothing plays; up to 24 sounds are mixed inside the callback, so
+  retriggering and overlapping memes never reopen a device.
+* **Two independent volumes.** The slider in the title bar is the sounds' level on
+  the **cable** - what the other application hears. The monitor has its own
+  *Headphone volume*, so a meme can go out at 100 % and still be quiet in your own
+  ears; it applies to the microphone in the headphones too, so turning the local
+  level down does not leave a loud voice behind. Both are live (one IPC call per
+  drag) and the headphone slider greys out while no monitor device is selected.
+* **Microphone passthrough** - the Soundpad "mic through the panel" mode. With
+  *Mic through the panel* switched on, the panel captures the microphone itself,
+  mixes it with the sounds and sends the mix to the cable, so the other
+  application hears the voice without the DSP window at all. The microphone runs
+  on its own clock and the cable on its own, so a ring between them is regulated
+  around three device periods: silence is inserted when it runs dry, a surplus is
+  spliced out with a short fade, and the mute/drop counts are shown next to the
+  switch (a healthy session shows a handful of mutes while priming and then
+  stops counting). Turn the DSP pipeline off while it is on - two voices in the
+  cable arrive out of sync.
+* **Measured latency, not a promise:** "Measure latency" writes a 6 ms tone and
+  listens for it on the cable's recording side, then reports the median of 7
+  tries. On the machine this was developed on (VB-CABLE, 48 kHz, 10 ms device
+  period) the round trip is **~95-115 ms**, and nearly all of it is the cable
+  driver's own buffering - the panel's stream adds about one device period.
+
+The two windows call each other over a pair of named events
+(`src-tauri/src/ipc.rs`): a tab hides its own window and pokes the other one.
+`kenku.exe` starts the panel once and keeps it in the same job object as the VST
+host, so quitting never leaves an orphan holding the cable.
+
 The VST stage runs out of process (`kenku-vst-host`), so a crashing plugin cannot
 take the application down: audio keeps flowing while the host is restarted and
 the plugin chain is reloaded from the saved paths.
@@ -145,9 +200,14 @@ the plugin chain is reloaded from the saved paths.
 | `src-tauri/src/audio/shared.rs` | shared-memory ring buffers exchanged with the host |
 | `src-tauri/src/audio/vst_state.rs` | plugin parameter snapshots on disk (settings survive a move) |
 | `src-tauri/src/bin/vst_host.rs` | the VST2 host process (fixed-block processing, plugin editors) |
+| `src-tauri/src/bin/soundboard.rs` | the sound panel process - a second Tauri application |
+| `src-tauri/src/soundboard/` | the panel: folder scan, decoding, the mixer, the latency probe |
+| `src-tauri/soundboard/tauri.conf.json` | the panel's config (own `identifier`, so its own WebView2 profile) |
+| `src-tauri/src/routing.rs` | the device routing the DSP window hands to the panel |
+| `src-tauri/src/ipc.rs` | named events that let the two windows bring each other forward |
 | `src-tauri/src/tray.rs` | tray icon and menu; hides/restores the window, forwards Start/Stop |
 | `src-tauri/src/window_hook.rs` | Win32 window-procedure hook that turns a minimize into a fade-out |
-| `src/` | vanilla HTML/CSS/JS UI |
+| `src/` | vanilla HTML/CSS/JS UI (`index.html` = DSP, `soundboard.html` = panel) |
 
 ## The window
 
@@ -260,15 +320,18 @@ npm run build   # release host -> staged as an external binary -> tauri build
 | --- | --- |
 | `src-tauri/target/release/kenku.exe` | the app itself |
 | `src-tauri/target/release/kenku-vst-host.exe` | helper process that hosts VST2 plugins |
+| `src-tauri/target/release/kenku-soundboard.exe` | the sound panel (a second Tauri application) |
 | `src-tauri/target/release/bundle/nsis/*-setup.exe` | installer (NSIS) |
 | `src-tauri/target/release/bundle/msi/*.msi` | installer (WiX) |
 
-For a **portable** copy take both executables and keep them in the same folder:
-`kenku-vst-host.exe` must sit next to `kenku.exe`, otherwise the app still starts
-but the VST stage stays disabled ("host: not found" in the panel). `npm run build`
-stages the helper as `src-tauri/binaries/kenku-vst-host-<target-triple>.exe`,
-which is what `bundle.externalBin` in `tauri.conf.json` consumes - that is how the
-installers get it. `tauri-build` validates the file, so a build without it fails
+For a **portable** copy take all three executables and keep them in the same
+folder: `kenku-vst-host.exe` and `kenku-soundboard.exe` must sit next to
+`kenku.exe`, otherwise the app still starts but the VST stage stays disabled
+("host: not found" in the panel) and the `Soundboard` tab cannot find the panel.
+`npm run build` stages the helpers as
+`src-tauri/binaries/<name>-<target-triple>.exe`, which is what
+`bundle.externalBin` in `tauri.conf.json` consumes - that is how the installers
+get them. `tauri-build` validates every entry, so a build without them fails
 loudly instead of shipping a broken installer.
 
 The first release build is slow (LTO, one codegen unit). For daily use
@@ -337,6 +400,7 @@ only - the workflow re-stamps the tag either way.
 | WebView2 runtime | installer downloads it when missing | preinstalled on Windows 11 and on any Windows 10 with Edge |
 | Visual C++ redistributable | not needed | the exe only imports the OS UCRT (`api-ms-win-crt-runtime-l1-1-0.dll`) |
 | `kenku-vst-host.exe` | yes (`externalBin`) | same folder as `kenku.exe` |
+| `kenku-soundboard.exe` | yes (`externalBin`) | the sound panel; same folder as `kenku.exe` |
 | Denoiser models | yes | `nnnoiseless` embeds `weights.rnn` (~85 KB) and `dfn3_rs` embeds the DeepFilterNet3 weights (5.3 MB) at compile time |
 | VST2 plugins | no | the user picks a folder to scan; without plugins it is a plain voice changer |
 | VB-Cable / VoiceMeeter | no | only for routing the voice into Discord/OBS; everything else works without it |
@@ -353,6 +417,9 @@ cargo test --test real_sinks        # opt-in, real devices:
 #   $env:KENKU_TEST_INPUT   = 'Микрофон (fifine Microphone)'
 #   $env:KENKU_TEST_MONITOR = 'Динамики (3- USB Audio CODEC )'
 #   $env:KENKU_TEST_CABLE   = 'CABLE Input (VB-Audio Virtual Cable)'
+cargo test --bin kenku-soundboard   # the panel's own tests (no device needed);
+#   the end-to-end one is opt-in and uses the same cable variable:
+#   cargo test --bin kenku-soundboard plays_a_file -- --nocapture
 ```
 
 `real_sinks` starts the actual pipeline with two real destinations, lets it run

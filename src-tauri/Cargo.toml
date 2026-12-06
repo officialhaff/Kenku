@@ -1,6 +1,6 @@
 [package]
 name = "kenku"
-version = "0.9.0"
+version = "1.0.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -54,9 +54,31 @@ freeverb = "0.2"
 vst = "0.4"
 
 # --- File playback / soundboard ---
-symphonia = "0.6"
-rodio = "0.23"
-hound = "3"
+# The codecs in `symphonia` are feature-gated: the default feature set decodes
+# only wav/flac/ogg/vorbis, so `Decoder::new()` on an `.mp3` returns
+# `Unsupported` even though the decoder ships with the crate. A sound library is
+# mostly mp3, so ask for the codecs and containers explicitly
+# (see SOUNDBOARD-REPORT.md, 5.1). `symphonia-bundle-mp3`, `symphonia-codec-aac`
+# and `symphonia-format-isomp4` are published at 0.6.1, i.e. in lockstep with the
+# meta-crate; everything stays pure Rust - no C compiler, no DLLs.
+symphonia = { version = "0.6", features = [
+    "mp3",
+    "aac",
+    "isomp4",
+    "aiff",
+    "alac",
+    "adpcm",
+    "flac",
+    "vorbis",
+    "pcm",
+    "wav",
+    "ogg",
+    "mkv",
+] }
+# `rodio` and `hound` used to sit here as a placeholder for the soundboard. The
+# panel decodes with `symphonia` directly (one decoder, one API, no second copy
+# of the codecs through rodio's symphonia 0.5), so they are gone; `hound` can
+# come back the day an impulse-response loader needs it.
 
 # --- Infrastructure ---
 toml = "0.8"
@@ -123,3 +145,13 @@ strip = true
 [[bin]]
 name = "kenku-vst-host"
 path = "src/bin/vst_host.rs"
+
+# The sound panel: a second Tauri application in the same package. It has its
+# own config (`tauri.soundboard.json`), its own `identifier` and therefore its
+# own WebView2 profile, so the two programs never share state by accident. Like
+# the VST host it is built explicitly - `cargo run` / `tauri dev` build only the
+# default binary (`default-run` above), so use `cargo build --bins` or one of the
+# npm scripts.
+[[bin]]
+name = "kenku-soundboard"
+path = "src/bin/soundboard.rs"

@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+  <!-- The sound panel. A page of its own, served by `kenku-soundboard.exe`
+       (`tauri.soundboard.json`, window url `soundboard.html`). It shares
+       `styles.css` with the DSP window on purpose: the two are tabs of one
+       product, not two applications that happen to be installed together. -->
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>kenku — soundboard</title>
+    <script type="module" src="/soundboard.js" defer></script>
+  </head>
+
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-name">KEN<span class="accent">KU</span></span>
+        <span class="brand-sub">soundboard</span>
+      </div>
+
+      <!-- Same two tabs as the DSP window, with the roles swapped. -->
+      <nav class="tabs" aria-label="Panels">
+        <button class="tab" id="tab-dsp" title="Bring the DSP window back">DSP</button>
+        <button class="tab is-active" id="tab-soundboard" aria-current="page">
+          Soundboard
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="status" title="Sound panel status">
+          <span id="status-dot" class="status-dot"></span>
+          <span id="status-text">starting…</span>
+        </div>
+        <label class="master" title="Volume of the sounds on the cable - what the other application hears">
+          <span>sounds</span>
+          <input id="master" type="range" min="0" max="150" step="1" value="50" />
+        </label>
+        <button id="stop-btn" class="btn" title="Stop every playing sound">Stop all</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <div class="main-column">
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">Library</h2>
+            <span class="preset-count" id="library-count">no sounds</span>
+          </div>
+
+          <div class="vst-load">
+            <button id="browse-btn" class="btn" title="Choose the folder with your sounds">
+              Browse…
+            </button>
+            <input
+              id="folder-path"
+              class="text-input"
+              type="text"
+              placeholder="C:\path\to\sounds"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button id="scan-btn" class="btn btn-primary" title="Scan the folder again">
+              Scan
+            </button>
+          </div>
+
+          <input
+            id="search"
+            class="text-input"
+            type="search"
+            placeholder="Filter by name or folder…"
+            autocomplete="off"
+            spellcheck="false"
+          />
+
+          <div class="sound-grid" id="sound-grid"></div>
+
+          <p class="field-hint">
+            Click a tile to send it to the virtual cable. Nothing is decoded until the
+            first click; the panel keeps the stream open, so the second click is instant.
+          </p>
+        </section>
+      </div>
+
+      <aside class="side-column">
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">Audio</h2>
+          </div>
+
+          <label class="field">
+            <span class="field-label">Virtual output · cable</span>
+            <select id="cable-device"></select>
+            <span class="field-hint" id="cable-hint"></span>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Monitor · hear the sounds yourself</span>
+            <select id="monitor-device"></select>
+          </label>
+
+          <!-- The monitor has its own level: the sounds can be at 100 % in the
+               cable (what the others hear) and quiet in the headphones. -->
+          <label class="field" id="monitor-gain-field">
+            <span class="field-label">Headphone volume · only you hear this</span>
+            <input
+              id="monitor-gain"
+              class="slider"
+              type="range"
+              min="0"
+              max="150"
+              step="1"
+              value="50"
+            />
+          </label>
+
+          <button id="apply-btn" class="btn" title="Re-open the streams on these devices">
+            Apply devices
+          </button>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">Microphone</h2>
+            <span class="status" title="Microphone passthrough">
+              <span id="mic-dot" class="status-dot"></span>
+              <span id="mic-state">off</span>
+            </span>
+          </div>
+
+          <div class="monitor-switch">
+            <label class="switch" title="Capture the microphone here and mix it into the cable">
+              <input type="checkbox" id="passthrough-enabled" />
+              <span class="switch-track"></span>
+              <span class="switch-label">Mic through the panel</span>
+            </label>
+            <span class="value off" id="passthrough-value">off</span>
+          </div>
+
+          <label class="field">
+            <span class="field-label">Microphone</span>
+            <select id="mic-device"></select>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Mic level</span>
+            <input id="mic-gain" class="slider" type="range" min="0" max="200" step="1" value="100" />
+          </label>
+
+          <p class="field-hint" id="mic-hint">
+            Use either this or the DSP window for the microphone, not both - two voices in
+            the cable arrive out of sync. While passthrough is on, stop the DSP pipeline
+            (or leave its monitor off) so the other side hears one voice.
+          </p>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">Latency</h2>
+          </div>
+
+          <div class="stat-row"><span>Stream</span><span id="stream-value">—</span></div>
+          <div class="stat-row"><span>Period</span><span id="period-value">—</span></div>
+          <div class="stat-row"><span>Measured</span><span id="latency-value">—</span></div>
+          <div class="stat-row"><span>Playing</span><span id="voices-value">0</span></div>
+
+          <button id="measure-btn" class="btn" title="Play a short click and listen for it on the cable">
+            Measure latency
+          </button>
+
+          <p class="field-hint" id="latency-hint">
+            The round trip is measured through the cable itself: a short tone is written,
+            the cable's recording side listens for it, and the median of 7 tries is shown.
+            The cable driver's own buffer is usually the biggest part of that number.
+          </p>
+        </section>
+      </aside>
+    </main>
+  </body>
+</html>

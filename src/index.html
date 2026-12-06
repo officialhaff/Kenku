@@ -15,6 +15,20 @@
         <span class="brand-sub">real-time voice changer</span>
       </div>
 
+      <!-- The two halves of the product. "DSP" is this window; "Soundboard"
+           opens the sound panel, which is a separate process with its own
+           window (`kenku-soundboard.exe`) and its own audio streams. -->
+      <nav class="tabs" aria-label="Panels">
+        <button class="tab is-active" id="tab-dsp" aria-current="page">DSP</button>
+        <button
+          class="tab"
+          id="tab-soundboard"
+          title="Open the sound panel (a separate window)"
+        >
+          Soundboard
+        </button>
+      </nav>
+
       <div class="topbar-actions">
         <div class="status" title="Pipeline status">
           <span id="status-dot" class="status-dot"></span>

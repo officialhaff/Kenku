@@ -1,4 +1,6 @@
 pub mod audio;
+pub mod ipc;
+pub mod routing;
 pub mod tray;
 pub mod window_hook;
 
@@ -103,6 +105,76 @@ fn tray_ready(window: &tauri::Window) -> bool {
     window.app_handle().try_state::<tray::TrayMenu>().is_some()
 }
 
+// --- Sound panel -------------------------------------------------------------
+//
+// The panel is a separate program (`kenku-soundboard.exe`, see
+// `src/bin/soundboard.rs`). This side only has to start it, bring it forward and
+// give it the routing - the two windows are tabs of one product, but two
+// processes on purpose.
+
+/// The running panel process, if it was started from here.
+///
+/// Kept so the "Soundboard" tab starts it once and afterwards only pokes it: a
+/// second copy would compete for the cable's stream (and could not register the
+/// same global hotkeys later).
+#[derive(Default)]
+pub struct SoundboardProcess(Mutex<Option<std::process::Child>>);
+
+fn ensure_soundboard(state: &SoundboardProcess) -> Result<(), String> {
+    let mut slot = state.0.lock();
+    if let Some(child) = slot.as_mut() {
+        match child.try_wait() {
+            // Still running - just poke it.
+            Ok(None) => return Ok(()),
+            // Exited or was killed: start a fresh one below.
+            _ => *slot = None,
+        }
+    }
+
+    let name = ipc::soundboard_exe();
+    let exe = ipc::sibling_binary(name).ok_or_else(|| {
+        format!("{name} is missing next to kenku.exe - build it with `cargo build --bins` (or `npm run dev`)")
+    })?;
+    let child = std::process::Command::new(&exe)
+        .spawn()
+        .map_err(|err| format!("{}: {err}", exe.display()))?;
+    // Same lifetime rule as the VST host: if this process dies, the panel goes
+    // with it, so a killed app never leaves an orphan holding the cable.
+    audio::host::kill_child_on_exit(child.id());
+    *slot = Some(child);
+    Ok(())
+}
+
+/// The "Soundboard" tab: start the panel if needed, bring it forward, step aside.
+#[tauri::command]
+fn open_soundboard(app: tauri::AppHandle) -> Result<(), String> {
+    ensure_soundboard(&app.state::<SoundboardProcess>())?;
+    ipc::fire(ipc::SHOW_SOUNDBOARD);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+    Ok(())
+}
+
+/// Mirrors the routing into `%LOCALAPPDATA%\kenku\routing.json`, which is how the
+/// panel (a different process) learns which cable and monitor the DSP window is
+/// using. Called from `savePrefs()` in `src/main.js`.
+#[tauri::command]
+fn save_routing(
+    input: String,
+    monitor: String,
+    cable: String,
+    monitor_on: bool,
+) -> Result<(), String> {
+    routing::Routing {
+        input,
+        monitor,
+        cable,
+        monitor_on,
+    }
+    .save()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut sys = System::new();
@@ -118,6 +190,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AudioEngine::new())
         .manage(tray::QuitRequested::default())
+        .manage(SoundboardProcess::default())
         .manage(StatsState {
             sys: Mutex::new(StatsInner {
                 sys,
@@ -141,6 +214,11 @@ pub fn run() {
                 // back, so `tray_ready` keeps the window closing normally.
                 Err(err) => eprintln!("tray icon unavailable: {err}"),
             }
+
+            // The panel's "DSP" tab fires this; bringing the window back is the
+            // same thing the tray icon does, fade included.
+            let handle = app.handle().clone();
+            ipc::listen(ipc::SHOW_MAIN, move || tray::show_window(&handle));
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -199,6 +277,8 @@ pub fn run() {
             audio::delete_preset,
             tray::set_tray_running,
             system_stats,
+            open_soundboard,
+            save_routing,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the tauri application")

@@ -149,7 +149,37 @@ function savePrefs() {
   } catch {
     // Preferences are a convenience; ignore storage failures.
   }
+
+  // The sound panel is a different process: it cannot read this webview's
+  // localStorage, so the same routing is mirrored into
+  // %LOCALAPPDATA%\kenku\routing.json (see `routing.rs`).
+  invoke("save_routing", {
+    input: inputSelect.value,
+    monitor: monitorSelect.value,
+    cable: cableSelect.value,
+    monitorOn: monitorEnabled.checked,
+  }).catch(() => {
+    // No panel, no problem - the DSP side does not depend on it.
+  });
 }
+
+// --- Panel tabs --------------------------------------------------------------
+//
+// The sound panel is its own program. Clicking its tab starts it (if needed) and
+// hides this window; the panel's own "DSP" tab fires a named event that brings
+// this window back (`open_soundboard` / `save_routing` in `src-tauri/src/lib.rs`).
+const tabSoundboard = document.querySelector("#tab-soundboard");
+
+tabSoundboard.addEventListener("click", async () => {
+  try {
+    await invoke("open_soundboard");
+    // The window is hidden by now; when it comes back the transport line should
+    // not still say "opening the sound panel…".
+    setStatus(running ? "running" : "", running ? "running" : "stopped");
+  } catch (err) {
+    setStatus("error", `Soundboard: ${err}`);
+  }
+});
 
 // --- Local monitoring ("hear myself") --------------------------------------
 //
