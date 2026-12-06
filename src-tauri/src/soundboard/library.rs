@@ -1,9 +1,10 @@
-//! The scanned sound library: a flat, sorted list of files with stable ids.
+//! The sound library: a list of files the user picked, with display data.
 //!
-//! Scanning is deliberately dumb - it lists files with a known audio extension
-//! and lets the decoder decide whether a file is really playable. Decoding during
-//! the scan would make a 5 000-file folder take minutes; the panel decodes a sound
-//! the first time it is triggered instead (`Soundboard::play`).
+//! Nothing is scanned into the library automatically (that is how a soundboard
+//! like Soundpad behaves): the user adds individual files, or points the panel at a
+//! folder and takes everything in it. Either way the result is a plain list of
+//! paths that lives in `soundboard.json`, survives a restart, and is exactly the
+//! list hotkeys will be bound to later.
 
 use std::path::{Path, PathBuf};
 
@@ -29,14 +30,48 @@ pub struct SoundEntry {
     pub path: String,
     /// Folder relative to the scanned root, so the UI can group or filter.
     pub folder: String,
+    /// Combination bound to this sound (`"Ctrl+Shift+1"`), shown on the tile.
+    pub hotkey: Option<String>,
 }
 
-/// Walks `root` and returns everything that looks like a sound, sorted by folder
-/// and name.
+/// Display data for one file. The caller decides the id, because the id is the
+/// position in *its* list.
+pub fn entry(id: u32, path: &Path, hotkey: Option<String>) -> SoundEntry {
+    let name = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    let folder = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    SoundEntry {
+        id,
+        name,
+        path: path.to_string_lossy().into_owned(),
+        folder,
+        hotkey,
+    }
+}
+
+/// True when the file looks like a sound we are willing to hand to the decoder.
+pub fn is_audio(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| {
+            AUDIO_EXTENSIONS
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+        .unwrap_or(false)
+}
+
+/// Every sound under `root`, sorted by folder and name.
 ///
 /// Errors are per entry, never fatal: a folder the user cannot read (system
 /// folders, a disconnected network drive) is skipped, and the rest still works.
-pub fn scan(root: &Path) -> Result<Vec<SoundEntry>, String> {
+pub fn scan(root: &Path) -> Result<Vec<PathBuf>, String> {
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
     }
@@ -64,7 +99,7 @@ pub fn scan(root: &Path) -> Result<Vec<SoundEntry>, String> {
                 stack.push((path, depth + 1));
                 continue;
             }
-            if !meta.is_file() || !has_audio_extension(&path) {
+            if !meta.is_file() || !is_audio(&path) {
                 continue;
             }
             let Some(stem) = path.file_stem().map(|stem| stem.to_string_lossy().into_owned())
@@ -89,27 +124,27 @@ pub fn scan(root: &Path) -> Result<Vec<SoundEntry>, String> {
             .then_with(|| a.2.cmp(&b.2))
     });
 
-    Ok(found
-        .into_iter()
-        .enumerate()
-        .map(|(index, (folder, name, path))| SoundEntry {
-            id: index as u32,
-            name,
-            path: path.to_string_lossy().into_owned(),
-            folder,
-        })
-        .collect())
+    Ok(found.into_iter().map(|(_, _, path)| path).collect())
 }
 
-fn has_audio_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .map(|extension| {
-            AUDIO_EXTENSIONS
-                .iter()
-                .any(|known| extension.eq_ignore_ascii_case(known))
-        })
-        .unwrap_or(false)
+/// Appends the paths that are not in the list yet.
+///
+/// Windows paths are case-insensitive, so the comparison is too - otherwise
+/// `C:\Sounds\a.mp3` and `c:\sounds\A.MP3` would both be added and the same file
+/// would show up twice. Returns how many were added.
+pub fn merge(existing: &mut Vec<String>, incoming: impl IntoIterator<Item = String>) -> usize {
+    let mut known: Vec<String> = existing.iter().map(|path| path.to_lowercase()).collect();
+    let mut added = 0;
+    for path in incoming {
+        let key = path.to_lowercase();
+        if known.iter().any(|known_path| *known_path == key) {
+            continue;
+        }
+        known.push(key);
+        existing.push(path);
+        added += 1;
+    }
+    added
 }
 
 #[cfg(test)]
@@ -118,16 +153,42 @@ mod tests {
 
     #[test]
     fn extension_match_is_case_insensitive() {
-        assert!(has_audio_extension(Path::new("C:\\sounds\\Meme.MP3")));
-        assert!(has_audio_extension(Path::new("C:\\sounds\\meme.wav")));
-        assert!(!has_audio_extension(Path::new("C:\\sounds\\notes.txt")));
-        assert!(!has_audio_extension(Path::new("C:\\sounds\\no-extension")));
+        assert!(is_audio(Path::new("C:\\sounds\\Meme.MP3")));
+        assert!(is_audio(Path::new("C:\\sounds\\meme.wav")));
+        assert!(!is_audio(Path::new("C:\\sounds\\notes.txt")));
+        assert!(!is_audio(Path::new("C:\\sounds\\no-extension")));
     }
 
-    /// Scans a temporary folder: nested sounds are found, ids are dense and the
-    /// list is sorted by folder first.
     #[test]
-    fn scan_finds_nested_sounds_and_numbers_them() {
+    fn entry_shows_the_file_and_its_folder() {
+        let entry = entry(4, Path::new(r"C:\sounds\memes\airhorn.mp3"), None);
+        assert_eq!(entry.id, 4);
+        assert_eq!(entry.name, "airhorn");
+        assert_eq!(entry.folder, "memes");
+        assert_eq!(entry.path, r"C:\sounds\memes\airhorn.mp3");
+        assert_eq!(entry.hotkey, None);
+    }
+
+    #[test]
+    fn merge_skips_duplicates_regardless_of_case() {
+        let mut list = vec![r"C:\Sounds\Airhorn.mp3".to_string()];
+        let added = merge(
+            &mut list,
+            vec![
+                // The same file spelled differently: it must not be added again.
+                r"c:\sounds\AIRHORN.MP3".to_string(),
+                r"C:\Sounds\Bruh.wav".to_string(),
+            ],
+        );
+        assert_eq!(added, 1);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1], r"C:\Sounds\Bruh.wav");
+    }
+
+    /// Scans a temporary folder: nested sounds are found, `.txt` is not, and the
+    /// result is sorted by folder first.
+    #[test]
+    fn scan_finds_nested_sounds() {
         let root = std::env::temp_dir().join(format!("kenku-scan-{}", std::process::id()));
         let nested = root.join("memes");
         std::fs::create_dir_all(&nested).expect("create temp dirs");
@@ -135,17 +196,12 @@ mod tests {
         std::fs::write(nested.join("a.mp3"), b"x").expect("write file");
         std::fs::write(nested.join("notes.txt"), b"x").expect("write file");
 
-        let entries = scan(&root).expect("scan");
+        let paths = scan(&root).expect("scan");
 
         std::fs::remove_dir_all(&root).ok();
 
-        assert_eq!(entries.len(), 2, "the .txt file is not a sound");
-        assert_eq!(entries[0].name, "b");
-        assert_eq!(entries[1].name, "a");
-        assert_eq!(entries[1].folder, "memes");
-        assert_eq!(
-            entries.iter().map(|entry| entry.id).collect::<Vec<_>>(),
-            vec![0, 1]
-        );
+        assert_eq!(paths.len(), 2, "the .txt file is not a sound");
+        assert!(paths[0].ends_with("b.wav"));
+        assert!(paths[1].ends_with("a.mp3"));
     }
 }

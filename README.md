@@ -145,16 +145,42 @@ whole reason it is a separate process.
   folder live in `%LOCALAPPDATA%\kenku\soundboard.json` - written on every change,
   read at startup. `routing.json` stays the DSP window's file; the panel never
   writes it.
-* **Library:** point it at a folder. The scan is recursive, case-insensitive and
-  skips junctions, so a link to `AppData` cannot loop. Nothing is decoded until
-  the first click, so a 5 000-file folder is listed in a few hundred milliseconds.
+* **The user picks the sounds.** *Browse…* adds individual files (multi-select) and
+  *Add folder* takes everything inside a folder; either way that list **is** the
+  library, it is saved in `soundboard.json`, and `×` on a tile detaches a sound.
+  Nothing is scanned behind the user's back, files that disappeared since the last
+  session are dropped at startup, duplicates (same path, any letter case) are
+  ignored, and the order is the order they were added in - which is also the order
+  the hotkeys are shown and registered in. Tiles show the file name and its folder;
+  nothing is decoded until the first click.
+* **Global hotkeys.** The gear on a tile (`⚙`, next to `×`; both appear on hover)
+  opens a small window that takes the next key press, stores the combination with
+  the sound and shows it in grey at the bottom of the tile. Registration goes
+  through `RegisterHotKey` on a dedicated thread inside the panel process - not a
+  keyboard hook, which anti-virus and anti-cheat read as input interception - so the
+  combination works from a game, from Discord, from anywhere, and keeps working
+  while the panel is hidden (closing the panel only hides it). A hotkey starts its
+  sound from the top and takes over the transport, exactly like a click; holding the
+  key down does not repeat it (`MOD_NOREPEAT`). Letters and digits need
+  `Ctrl`/`Alt`/`Shift`/`Win` - a global bare `1` or `Q` would stop working in every
+  other application - while bare `F1`-`F24` and numpad keys are allowed; `Escape`
+  is reserved because it stops playback. One combination belongs to one sound:
+  binding it to another tile takes it over, and a combination another program
+  already owns (Discord and Steam love `Ctrl+Shift+…`) is reported in the status
+  line instead of pretending to work. The combinations live in the same
+  `soundboard.json`, so they survive a restart; the file from before hotkeys existed
+  still loads (a bare array of paths is read as "no hotkeys yet").
 * **Formats:** mp3, m4a/aac, flac, ogg/vorbis, wav, aiff, alac - pure Rust through
   `symphonia` with the codec features enabled in `Cargo.toml`. **Opus is not
   supported** (the crate has no Opus decoder), and the panel does not pretend
   otherwise.
-* **One stream, many voices:** the cable stream is opened once and fed silence
-  while nothing plays; up to 24 sounds are mixed inside the callback, so
-  retriggering and overlapping memes never reopen a device.
+* **One stream, one track, a real transport.** The cable stream is opened once and
+  fed silence while nothing plays, so switching tracks never reopens a device. A
+  tile click makes that sound the *current track*, and the mini-player in the title
+  bar owns it from then on: play/pause (`Space`), seek on the timeline,
+  previous/next through the visible order (wrapping). The playhead is published by
+  the audio callback, so the slider shows what the cable is really playing; a
+  finished track parks at the end and the play button becomes "start over".
 * **Two independent volumes.** The slider in the title bar is the sounds' level on
   the **cable** - what the other application hears. The monitor has its own
   *Headphone volume*, so a meme can go out at 100 % and still be quiet in your own
@@ -182,6 +208,12 @@ The two windows call each other over a pair of named events
 `kenku.exe` starts the panel once and keeps it in the same job object as the VST
 host, so quitting never leaves an orphan holding the cable.
 
+**The panel comes up first.** Starting `kenku.exe` brings the panel forward and
+leaves the DSP window in the tray - the panel is what most sessions are for. If the
+panel binary is missing or refuses to start, the DSP window is shown instead, so the
+app is never invisible; the tray's `DSP` entry and the panel's own `DSP` tab both
+bring the DSP window back at any time.
+
 The VST stage runs out of process (`kenku-vst-host`), so a crashing plugin cannot
 take the application down: audio keeps flowing while the host is restarted and
 the plugin chain is reloaded from the saved paths.
@@ -205,8 +237,9 @@ the plugin chain is reloaded from the saved paths.
 | `src-tauri/soundboard/tauri.conf.json` | the panel's config (own `identifier`, so its own WebView2 profile) |
 | `src-tauri/src/routing.rs` | the device routing the DSP window hands to the panel |
 | `src-tauri/src/ipc.rs` | named events that let the two windows bring each other forward |
-| `src-tauri/src/tray.rs` | tray icon and menu; hides/restores the window, forwards Start/Stop |
-| `src-tauri/src/window_hook.rs` | Win32 window-procedure hook that turns a minimize into a fade-out |
+| `src-tauri/src/tray.rs` | tray icon and menu; its entries bring the two windows up |
+| `src-tauri/src/window_fade.rs` | the fade shared by both windows: hide after `window-hide`, restore with `window-show` |
+| `src-tauri/src/window_hook.rs` | Win32 window-procedure hook that turns a minimize into a fade-out (both windows) |
 | `src/` | vanilla HTML/CSS/JS UI (`index.html` = DSP, `soundboard.html` = panel) |
 
 ## The window
@@ -262,23 +295,30 @@ the plugin chain is reloaded from the saved paths.
 * The right column carries live latency, xrun, rate and sink statistics, the
   cable level and the CPU/RAM of both processes.
 * **Tray** - closing or minimizing the window only hides it: the app, and with it
-  the audio pipeline, keeps running. The tray icon brings it back a click away:
-  its menu holds `Открыть kenku` (a double click on the icon does the same),
-  `Start` / `Stop` for the transport (they use the devices picked in the window,
-  and only the applicable one is clickable) and `Закрыть приложение`, the one
-  entry that really quits - it shuts the VST host down cleanly on the way out.
+  the audio pipeline, keeps running. The tray icon brings it back a click away: its
+  menu is the two halves of the product plus the way out - `DSP` (this window; a
+  double click on the icon does the same), `Soundboard` (the panel: started if it is
+  not up, then brought forward, and this window steps aside exactly as the tab
+  does) and `Закрыть приложение`, the one entry that really quits - it shuts the VST
+  host down cleanly on the way out. The transport is deliberately *not* in the menu:
+  Start/Stop belong next to the device pickers they use.
   Quitting closes the window first and lets the app exit when the last window is
   gone: an immediate `app.exit()` kills the loop before WebView2 has destroyed
   its own windows, which makes Chromium log
   `Failed to unregister class Chrome_WidgetWin_0` (Win32 error 1412,
   `ERROR_CLASS_HAS_WINDOWS`).
-  Both ways out are animated, and by the same fade: `tray.rs` asks the page to
+  Both ways out are animated, and by the same fade: `window_fade.rs` asks the page to
   fade itself out (`window-hide`) and hides the window 190 ms later, while
   `window_hook.rs` swallows `WM_SYSCOMMAND`/`SC_MINIMIZE` so minimizing does not
   let Windows yank the window off the screen first (Tao only reports a minimize
   once it has already happened, which is why a native minimize cannot be
   animated). `window-show` fades the content back in when the tray restores it;
   the window background lives on `<html>`, so the fade never flashes white.
+  The **panel hides the same way**, although its process has no tray icon: it
+  includes those same two files, so its close button and its minimize button run
+  the same fade (also ~190 ms, also no white flash), and the `Soundboard` entry in
+  the tray - or the panel's own `DSP` tab coming back - fades it in. Hiding it
+  never stops the audio: the cable stream and the hotkeys keep running.
 
 ## Running it (and picking an optimization level)
 

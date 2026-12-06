@@ -10,6 +10,7 @@
 //! to the virtual cable and nothing else.
 
 pub mod decode;
+pub mod hotkeys;
 pub mod library;
 pub mod player;
 pub mod settings;
@@ -54,6 +55,8 @@ pub struct SoundboardStatus {
     pub voices: u32,
     /// Sounds in the library.
     pub count: usize,
+    /// Current track and playhead (what the mini-player shows).
+    pub track: Option<player::TrackState>,
     /// Median round trip of the last measurement, milliseconds.
     pub latency_ms: Option<f32>,
     /// Microphone passthrough is switched on.
@@ -117,14 +120,40 @@ impl Soundboard {
         } else {
             settings.mic.clone()
         };
-        Self {
+        // The library is the saved list itself: no scanning at startup. Files that
+        // disappeared since the last session are dropped and the cleaned list is
+        // written back, so the file does not rot.
+        let mut missing = 0usize;
+        let entries: Vec<library::SoundEntry> = settings
+            .sounds
+            .iter()
+            .filter(|stored| {
+                let exists = Path::new(stored.path()).is_file();
+                if !exists {
+                    missing += 1;
+                }
+                exists
+            })
+            .enumerate()
+            .map(|(id, stored)| {
+                // The hotkey is normalized here as well, so a hand-edited file
+                // cannot leave two spellings of the same combination in the list.
+                let hotkey = stored
+                    .hotkey()
+                    .and_then(|text| hotkeys::parse(text).ok())
+                    .map(|hotkey| hotkey.text());
+                library::entry(id as u32, Path::new(stored.path()), hotkey)
+            })
+            .collect();
+
+        let soundboard = Self {
             inner: Mutex::new(Inner {
                 cable: routing.cable.clone(),
                 monitor: settings.monitor.clone(),
                 folder: settings.folder.clone(),
                 routing,
                 player: None,
-                entries: Vec::new(),
+                entries,
                 loaded: HashSet::new(),
                 master: settings.master,
                 monitor_gain: settings.monitor_gain,
@@ -134,7 +163,20 @@ impl Soundboard {
                 mic_gain: settings.mic_gain,
                 error: None,
             }),
+        };
+        if missing > 0 {
+            soundboard.persist();
         }
+        eprintln!(
+            "[soundboard] library: {} sound(s){}",
+            soundboard.inner.lock().entries.len(),
+            if missing > 0 {
+                format!(", {missing} missing file(s) dropped")
+            } else {
+                String::new()
+            },
+        );
+        soundboard
     }
 
     /// Writes the panel's own knobs to `%LOCALAPPDATA%\kenku\soundboard.json`.
@@ -152,6 +194,13 @@ impl Soundboard {
                 mic_gain: inner.mic_gain,
                 passthrough: inner.passthrough,
                 folder: inner.folder.clone(),
+                sounds: inner
+                    .entries
+                    .iter()
+                    .map(|entry| {
+                        settings::StoredSound::new(entry.path.clone(), entry.hotkey.clone())
+                    })
+                    .collect(),
             }
         };
         settings.save();
@@ -290,27 +339,137 @@ impl Soundboard {
         self.inner.lock().entries.clone()
     }
 
-    /// Replaces the library with whatever `folder` holds. Ids change, so anything
-    /// the player already decoded is dropped.
+    /// Adds every sound in `folder` to the library - the "I have a folder full of
+    /// memes" path. Existing entries are kept and duplicates are ignored, so
+    /// scanning the same folder twice changes nothing.
     pub fn scan(&self, folder: &str) -> Result<Vec<library::SoundEntry>, String> {
-        let entries = library::scan(Path::new(folder))?;
-        let mut inner = self.inner.lock();
-        if let Some(player) = inner.player.as_ref() {
-            player.lock().reset();
+        let paths = library::scan(Path::new(folder))?;
+        self.inner.lock().folder = folder.to_string();
+        Ok(self.add_sounds(
+            paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect(),
+        ))
+    }
+
+    /// Adds the files the user picked (deduplicated by path) and keeps the list in
+    /// `%LOCALAPPDATA%\kenku\soundboard.json`.
+    ///
+    /// Ids are positions and appending never shifts an existing one, so adding a
+    /// sound does not interrupt whatever is playing.
+    pub fn add_sounds(&self, paths: Vec<String>) -> Vec<library::SoundEntry> {
+        {
+            let mut inner = self.inner.lock();
+            let incoming = paths.into_iter().filter(|path| {
+                let candidate = Path::new(path);
+                library::is_audio(candidate) && candidate.is_file()
+            });
+            // Merge into the path list first, then append only the tail: the
+            // entries before it keep their ids.
+            let mut merged: Vec<String> = inner
+                .entries
+                .iter()
+                .map(|entry| entry.path.clone())
+                .collect();
+            library::merge(&mut merged, incoming);
+            let added = merged.split_off(inner.entries.len());
+            for path in added {
+                let id = inner.entries.len() as u32;
+                inner.entries.push(library::entry(id, Path::new(&path), None));
+            }
         }
-        inner.loaded.clear();
-        inner.folder = folder.to_string();
-        inner.entries = entries.clone();
-        drop(inner);
         self.persist();
-        Ok(entries)
+        self.entries()
+    }
+
+    /// Removes one sound. Ids are positions, so everything after it shifts: the
+    /// player's copy is reset and whatever was loaded stops.
+    pub fn remove_sound(&self, id: u32) -> Result<(), String> {
+        {
+            let mut inner = self.inner.lock();
+            if id as usize >= inner.entries.len() {
+                return Err(format!("unknown sound #{id}"));
+            }
+            inner.entries.remove(id as usize);
+            for (index, entry) in inner.entries.iter_mut().enumerate() {
+                entry.id = index as u32;
+            }
+            let player = inner.player.clone();
+            inner.loaded.clear();
+            if let Some(player) = player {
+                player.lock().reset();
+            }
+        }
+        self.persist();
+        Ok(())
     }
 
     /// Decodes (once) and plays one library entry.
     ///
     /// The decode happens **without** holding the lock: a first click costs a few
     /// dozen milliseconds and the status polling must not stall behind it.
-    pub fn play(&self, id: u32) -> Result<(), String> {
+    /// Binds (or clears, with `None`) a combination for one sound.
+    ///
+    /// The text is normalized through [`hotkeys::parse`]/[`hotkeys::format`], so
+    /// `"shift+ctrl+1"` and `"Ctrl+Shift+1"` are the same binding. A combination
+    /// already used by another sound is taken over from it - the popup shows which
+    /// one lost it, and the tiles are redrawn from the returned list.
+    pub fn set_hotkey(
+        &self,
+        id: u32,
+        combination: Option<String>,
+    ) -> Result<Vec<library::SoundEntry>, String> {
+        let text = match combination
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            Some(text) => Some(hotkeys::parse(text)?.text()),
+            None => None,
+        };
+        {
+            let mut inner = self.inner.lock();
+            if id as usize >= inner.entries.len() {
+                return Err(format!("unknown sound #{id}"));
+            }
+            // One combination, one sound: whoever had it loses it.
+            if let Some(text) = text.as_deref() {
+                for entry in inner.entries.iter_mut() {
+                    if entry.id != id && entry.hotkey.as_deref() == Some(text) {
+                        entry.hotkey = None;
+                    }
+                }
+            }
+            if let Some(entry) = inner.entries.get_mut(id as usize) {
+                entry.hotkey = text;
+            }
+        }
+        self.persist();
+        Ok(self.entries())
+    }
+
+    /// What the hotkey thread should have registered right now.
+    ///
+    /// A stored combination that no longer parses (hand-edited file, an older rule)
+    /// is skipped instead of poisoning the batch.
+    pub fn bindings(&self) -> Vec<(u32, hotkeys::Hotkey)> {
+        self.inner
+            .lock()
+            .entries
+            .iter()
+            .filter_map(|entry| {
+                let text = entry.hotkey.as_deref()?;
+                let hotkey = hotkeys::parse(text).ok()?;
+                Some((entry.id, hotkey))
+            })
+            .collect()
+    }
+
+    ///
+    /// The decode happens **without** holding the lock: a first click costs a few
+    /// dozen milliseconds and the status polling must not stall behind it.
+    pub fn play_track(&self, id: u32) -> Result<(), String> {
         let (path, rate, player, need_load) = {
             let inner = self.inner.lock();
             let entry = inner
@@ -328,13 +487,33 @@ impl Soundboard {
             player.lock().add(id, pcm)?;
             self.inner.lock().loaded.insert(id);
         }
-        player.lock().play(id, 1.0)
+        player.lock().load(id)
     }
 
-    pub fn stop_all(&self) {
+    /// Play / pause the current track; a finished track starts over.
+    pub fn toggle_track(&self) -> Result<(), String> {
+        let player = self
+            .inner
+            .lock()
+            .player
+            .clone()
+            .ok_or_else(|| NOT_OPEN.to_string())?;
+        player.lock().toggle()
+    }
+
+    /// Jumps to `position_ms` of the current track.
+    pub fn seek_track(&self, position_ms: f32) {
         let player = self.inner.lock().player.clone();
         if let Some(player) = player {
-            player.lock().stop_all();
+            player.lock().seek(position_ms);
+        }
+    }
+
+    /// Pause and rewind.
+    pub fn stop_track(&self) {
+        let player = self.inner.lock().player.clone();
+        if let Some(player) = player {
+            player.lock().stop();
         }
     }
 
@@ -402,6 +581,10 @@ impl Soundboard {
                 .map(|player| player.lock().active_voices())
                 .unwrap_or(0),
             count: inner.entries.len(),
+            track: inner
+                .player
+                .as_ref()
+                .and_then(|player| player.lock().track_state()),
             latency_ms: inner.latency,
             passthrough: inner.passthrough,
             mic: inner.mic.clone(),

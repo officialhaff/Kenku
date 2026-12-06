@@ -8,6 +8,44 @@
 
 use std::path::PathBuf;
 
+/// One library entry as it is stored on disk.
+///
+/// The file used to be a plain array of paths, so `#[serde(untagged)]` keeps those
+/// files readable: a library created before hotkeys existed still loads, and a file
+/// written today uses the object form (`{ "path": ..., "hotkey": ... }`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum StoredSound {
+    /// Old shape: just the path.
+    Path(String),
+    /// Current shape: the path plus the hotkey bound to it.
+    Slot {
+        path: String,
+        #[serde(default)]
+        hotkey: Option<String>,
+    },
+}
+
+impl StoredSound {
+    pub fn new(path: String, hotkey: Option<String>) -> Self {
+        StoredSound::Slot { path, hotkey }
+    }
+
+    pub fn path(&self) -> &str {
+        match self {
+            StoredSound::Path(path) => path,
+            StoredSound::Slot { path, .. } => path,
+        }
+    }
+
+    pub fn hotkey(&self) -> Option<&str> {
+        match self {
+            StoredSound::Path(_) => None,
+            StoredSound::Slot { hotkey, .. } => hotkey.as_deref(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -21,8 +59,12 @@ pub struct Settings {
     pub mic: String,
     pub mic_gain: f32,
     pub passthrough: bool,
-    /// Last scanned folder, so the panel comes back where it was left.
+    /// Last folder the user scanned, so the path field comes back filled.
     pub folder: String,
+    /// The library itself: absolute paths in the order the user added them, each
+    /// with the hotkey bound to it. This is the list the panel shows and the one the
+    /// hotkeys are registered from.
+    pub sounds: Vec<StoredSound>,
 }
 
 impl Default for Settings {
@@ -40,6 +82,7 @@ impl Default for Settings {
             mic_gain: 1.0,
             passthrough: false,
             folder: String::new(),
+            sounds: Vec::new(),
         }
     }
 }
@@ -102,6 +145,13 @@ mod tests {
             mic_gain: 0.75,
             passthrough: true,
             folder: r"C:\sounds".to_string(),
+            sounds: vec![
+                StoredSound::new(
+                    r"C:\sounds\airhorn.mp3".to_string(),
+                    Some("Ctrl+Shift+1".to_string()),
+                ),
+                StoredSound::new(r"C:\sounds\bruh.wav".to_string(), None),
+            ],
         };
         let text = serde_json::to_string(&settings).expect("serialize");
         let back: Settings = serde_json::from_str(&text).expect("deserialize");
@@ -109,5 +159,20 @@ mod tests {
         assert_eq!(back.monitor_gain, 0.25);
         assert_eq!(back.monitor, "Динамики");
         assert!(back.passthrough);
+        assert_eq!(back.sounds.len(), 2, "the library is part of the settings");
+        assert_eq!(back.sounds[0].path(), r"C:\sounds\airhorn.mp3");
+        assert_eq!(back.sounds[0].hotkey(), Some("Ctrl+Shift+1"));
+        assert_eq!(back.sounds[1].hotkey(), None);
+    }
+
+    /// A library written before hotkeys existed is a plain array of paths, and it
+    /// still has to load (the panel would otherwise look like it lost everything).
+    #[test]
+    fn a_library_from_before_hotkeys_still_loads() {
+        let parsed: Settings =
+            serde_json::from_str(r#"{"sounds": ["C:\\sounds\\a.mp3"]}"#).expect("parse");
+        assert_eq!(parsed.sounds.len(), 1);
+        assert_eq!(parsed.sounds[0].path(), r"C:\sounds\a.mp3");
+        assert_eq!(parsed.sounds[0].hotkey(), None);
     }
 }

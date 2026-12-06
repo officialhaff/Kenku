@@ -22,10 +22,18 @@ mod ipc;
 mod routing;
 #[path = "../soundboard/mod.rs"]
 mod soundboard;
+// The close/minimize animation and the Win32 subclass that makes minimizing fade
+// instead of jumping to the taskbar: the same files the DSP window uses, so the two
+// tabs hide identically.
+#[path = "../window_fade.rs"]
+mod window_fade;
+#[path = "../window_hook.rs"]
+mod window_hook;
 
 use tauri::{Manager, State};
 
 use soundboard::device::{self, DeviceList};
+use soundboard::hotkeys;
 use soundboard::library::SoundEntry;
 use soundboard::{Soundboard, SoundboardStatus};
 
@@ -64,14 +72,94 @@ async fn pick_folder() -> Option<String> {
     .flatten()
 }
 
-/// Walks the folder off the UI thread and streams nothing back - the grid is
-/// drawn from what this returns. A 5 000-file library is a few hundred
-/// milliseconds, and the scan never decodes anything.
+/// Native multi-select picker for individual sounds - the main way to fill the
+/// library. An empty answer means the user cancelled, and the panel keeps its list.
 #[tauri::command]
-async fn scan_folder(app: tauri::AppHandle, folder: String) -> Result<Vec<SoundEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<Soundboard>().scan(&folder))
-        .await
-        .map_err(|err| err.to_string())?
+async fn pick_sounds() -> Vec<String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Add sounds")
+            .add_filter(
+                "Audio",
+                &[
+                    "mp3", "wav", "flac", "ogg", "oga", "m4a", "mp4", "aac", "aif", "aiff",
+                ],
+            )
+            .pick_files()
+            .map(|paths| {
+                paths
+                    .into_iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// What every library change answers with: the whole list plus whatever the system
+/// refused to register (a hotkey another program already owns).
+#[derive(serde::Serialize)]
+struct LibraryUpdate {
+    sounds: Vec<SoundEntry>,
+    errors: Vec<String>,
+}
+
+/// Hands the current bindings to the hotkey thread and returns its complaints.
+fn sync_hotkeys(app: &tauri::AppHandle) -> Vec<String> {
+    let Some(service) = app.try_state::<hotkeys::Service>() else {
+        return Vec::new();
+    };
+    let bindings = app.state::<Soundboard>().bindings();
+    service.apply(bindings)
+}
+
+fn update(app: &tauri::AppHandle, sounds: Vec<SoundEntry>) -> LibraryUpdate {
+    LibraryUpdate {
+        sounds,
+        errors: sync_hotkeys(app),
+    }
+}
+
+/// Adds files the user picked (or a batch produced by a folder scan) to the saved
+/// library. Returns the whole list, so the grid is redrawn from the truth.
+#[tauri::command]
+fn add_sounds(app: tauri::AppHandle, paths: Vec<String>) -> LibraryUpdate {
+    let sounds = app.state::<Soundboard>().add_sounds(paths);
+    update(&app, sounds)
+}
+
+/// Detaches one sound from the library.
+#[tauri::command]
+fn remove_sound(app: tauri::AppHandle, id: u32) -> Result<LibraryUpdate, String> {
+    app.state::<Soundboard>().remove_sound(id)?;
+    let sounds = app.state::<Soundboard>().entries();
+    Ok(update(&app, sounds))
+}
+
+/// Binds a hotkey to one sound (`null` clears it). A combination already in use is
+/// taken over from the other sound - the returned list shows the result.
+#[tauri::command]
+fn set_hotkey(
+    app: tauri::AppHandle,
+    id: u32,
+    hotkey: Option<String>,
+) -> Result<LibraryUpdate, String> {
+    let sounds = app.state::<Soundboard>().set_hotkey(id, hotkey)?;
+    Ok(update(&app, sounds))
+}
+
+/// Walks the folder off the UI thread and adds everything it finds - the "I have a
+/// folder full of memes" path.
+#[tauri::command]
+async fn scan_folder(app: tauri::AppHandle, folder: String) -> Result<LibraryUpdate, String> {
+    let handle = app.clone();
+    let sounds =
+        tauri::async_runtime::spawn_blocking(move || app.state::<Soundboard>().scan(&folder))
+            .await
+            .map_err(|err| err.to_string())??;
+    Ok(update(&handle, sounds))
 }
 
 #[tauri::command]
@@ -111,17 +199,34 @@ fn set_mic_gain(state: State<'_, Soundboard>, value: f32) {
 
 #[tauri::command]
 fn stop_all(state: State<'_, Soundboard>) {
-    state.stop_all()
+    state.stop_track()
 }
 
-/// Decoding the first time a sound is triggered takes a few dozen milliseconds,
-/// so the call leaves the UI thread (the panel stays responsive and a slow file
-/// cannot freeze the window).
+/// Makes `id` the current track and plays it from the top. Decoding the first time
+/// takes a few dozen milliseconds, so the call leaves the UI thread.
 #[tauri::command]
-async fn play(app: tauri::AppHandle, id: u32) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || app.state::<Soundboard>().play(id))
+async fn play_track(app: tauri::AppHandle, id: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Soundboard>().play_track(id))
         .await
         .map_err(|err| err.to_string())?
+}
+
+/// Play / pause of the current track (a finished track starts over).
+#[tauri::command]
+fn toggle_track(state: State<'_, Soundboard>) -> Result<(), String> {
+    state.toggle_track()
+}
+
+/// Moves the playhead of the current track.
+#[tauri::command]
+fn seek_track(state: State<'_, Soundboard>, position_ms: f32) {
+    state.seek_track(position_ms)
+}
+
+/// Pause and rewind.
+#[tauri::command]
+fn stop_track(state: State<'_, Soundboard>) {
+    state.stop_track();
 }
 
 #[tauri::command]
@@ -151,13 +256,40 @@ fn main() {
                 eprintln!("[soundboard] output stream not open: {err}");
             }
 
+            // Hotkeys live in this process: registration runs on its own thread with
+            // a message loop (RegisterHotKey is thread-bound), and presses arrive on
+            // a channel that a small dispatcher turns into `play_track` calls.
+            match hotkeys::Service::start() {
+                Ok((service, presses)) => {
+                    app.manage(service);
+                    let handle = app.handle().clone();
+                    std::thread::spawn(move || {
+                        for id in presses {
+                            if let Err(err) = handle.state::<Soundboard>().play_track(id) {
+                                eprintln!("[soundboard] hotkey #{id}: {err}");
+                            }
+                        }
+                    });
+                    // A combination stored last session may have been taken since
+                    // (Discord, Steam, a game): that can only be reported, not fixed.
+                    for error in sync_hotkeys(app.handle()) {
+                        eprintln!("[soundboard] hotkey: {error}");
+                    }
+                }
+                Err(err) => eprintln!("[soundboard] hotkeys unavailable: {err}"),
+            }
+
             // The DSP window fires this when its "Soundboard" tab is clicked.
             if let Some(window) = app.get_webview_window("main") {
-                ipc::listen(ipc::SHOW_SOUNDBOARD, move || {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                });
+                // Same fade-in as the DSP window: the page is still transparent
+                // from the hide animation, and `window-show` brings it back.
+                let shown = window.clone();
+                ipc::listen(ipc::SHOW_SOUNDBOARD, move || window_fade::show(&shown));
+                // Minimizing must fade out and hide, not jump to the taskbar -
+                // Windows would minimize before Tauri could animate otherwise.
+                if let Err(err) = window_hook::install(app.handle()) {
+                    eprintln!("[soundboard] minimize hook unavailable: {err}");
+                }
             }
             Ok(())
         })
@@ -167,6 +299,10 @@ fn main() {
             soundboard_entries,
             routing_now,
             pick_folder,
+            pick_sounds,
+            add_sounds,
+            remove_sound,
+            set_hotkey,
             scan_folder,
             set_devices,
             set_master,
@@ -175,19 +311,37 @@ fn main() {
             set_mic,
             set_mic_gain,
             stop_all,
-            play,
+            play_track,
+            toggle_track,
+            seek_track,
+            stop_track,
             measure_latency,
             open_dsp,
         ])
         .on_window_event(|window, event| {
-            // Closing the panel only hides it, exactly like the DSP window: the
-            // stream has to stay open (that is the whole point of opening it
-            // once) and the DSP window's tab is what brings the panel back. The
-            // process itself lives in `kenku.exe`'s job object, so nothing is
-            // left behind when the app really quits.
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            match event {
+                // Closing the panel only hides it, exactly like the DSP window: the
+                // stream has to stay open (that is the whole point of opening it
+                // once) and the DSP window's tab - or the tray's `Soundboard` entry -
+                // is what brings the panel back. The process itself lives in
+                // `kenku.exe`'s job object, so nothing is left behind on quit.
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    window_fade::hide(window);
+                }
+                // Windows reports a 0x0 client area while the window is minimized.
+                // With the hook in place this rarely fires, but if the subclass
+                // could not be installed it is the fallback: drop the window right
+                // away (Windows already played its own animation) and leave the page
+                // faded out, so the next show fades in.
+                tauri::WindowEvent::Resized(size)
+                    if size.width == 0
+                        && size.height == 0
+                        && window.is_visible().unwrap_or(true) =>
+                {
+                    window_fade::hide_now(window);
+                }
+                _ => {}
             }
         })
         // Tauri's codegen reads `<dir>/tauri.conf.json` from the *directory* of
@@ -208,3 +362,4 @@ fn main() {
 
     app.run(|_handle, _event| {});
 }
+

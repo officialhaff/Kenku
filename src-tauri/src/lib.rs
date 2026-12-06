@@ -2,6 +2,7 @@ pub mod audio;
 pub mod ipc;
 pub mod routing;
 pub mod tray;
+pub mod window_fade;
 pub mod window_hook;
 
 use std::sync::atomic::Ordering;
@@ -100,9 +101,9 @@ fn system_stats(
 }
 
 /// The window may only be hidden when there is a tray icon to bring it back:
-/// `TrayMenu` is managed exactly when the icon was created successfully.
+/// `tray::Tray` is managed exactly when the icon was created successfully.
 fn tray_ready(window: &tauri::Window) -> bool {
-    window.app_handle().try_state::<tray::TrayMenu>().is_some()
+    window.app_handle().try_state::<tray::Tray>().is_some()
 }
 
 // --- Sound panel -------------------------------------------------------------
@@ -145,9 +146,27 @@ fn ensure_soundboard(state: &SoundboardProcess) -> Result<(), String> {
     Ok(())
 }
 
+/// True while a panel process started by this app is still alive.
+fn panel_running(app: &tauri::AppHandle) -> bool {
+    let Some(state) = app.try_state::<SoundboardProcess>() else {
+        return false;
+    };
+    let mut slot = state.0.lock();
+    slot.as_mut()
+        .map(|child| matches!(child.try_wait(), Ok(None)))
+        .unwrap_or(false)
+}
+
 /// The "Soundboard" tab: start the panel if needed, bring it forward, step aside.
 #[tauri::command]
 fn open_soundboard(app: tauri::AppHandle) -> Result<(), String> {
+    show_soundboard(&app)
+}
+
+/// Brings the panel window up - what the `Soundboard` tab and the tray's
+/// `Soundboard` entry both do. The panel hides itself and this window whenever the
+/// user switches back, so this is also the "show that tab" half of the pair.
+pub fn show_soundboard(app: &tauri::AppHandle) -> Result<(), String> {
     ensure_soundboard(&app.state::<SoundboardProcess>())?;
     ipc::fire(ipc::SHOW_SOUNDBOARD);
     if let Some(window) = app.get_webview_window("main") {
@@ -219,6 +238,17 @@ pub fn run() {
             // same thing the tray icon does, fade included.
             let handle = app.handle().clone();
             ipc::listen(ipc::SHOW_MAIN, move || tray::show_window(&handle));
+
+            // The panel is what most people open the app for, so it comes up first
+            // and this window stays hidden (its config says `visible: false`); the
+            // tray or the panel's own "DSP" tab brings it back. `Ready` below decides
+            // what happens if the panel cannot start.
+            match ensure_soundboard(&app.state::<SoundboardProcess>()) {
+                Ok(()) => {
+                    ipc::fire(ipc::SHOW_SOUNDBOARD);
+                }
+                Err(err) => eprintln!("[app] soundboard did not start: {err}"),
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -233,7 +263,7 @@ pub fn run() {
                     .unwrap_or(true);
                 if !quitting && tray_ready(window) {
                     api.prevent_close();
-                    tray::hide_to_tray(window);
+                    window_fade::hide(window);
                 }
             }
             // Windows reports a 0x0 client area while the window is minimized.
@@ -241,10 +271,12 @@ pub fn run() {
             // stays. Windows has already played its own minimize animation, so
             // the window goes at once - but the page keeps its faded-out state
             // and the tray fades it back in.
-            WindowEvent::Resized(size) => {
-                if size.width == 0 && size.height == 0 && window.is_visible().unwrap_or(true) {
-                    tray::hide_now(window);
-                }
+            WindowEvent::Resized(size)
+                if size.width == 0
+                    && size.height == 0
+                    && window.is_visible().unwrap_or(true) =>
+            {
+                window_fade::hide_now(window);
             }
             _ => {}
         })
@@ -275,21 +307,38 @@ pub fn run() {
             audio::save_preset,
             audio::load_preset,
             audio::delete_preset,
-            tray::set_tray_running,
             system_stats,
             open_soundboard,
             save_routing,
         ])
         .build(tauri::generate_context!())
         .expect("error while building the tauri application")
-        .run(|handle, event| {
+        .run(|handle, event| match event {
+            // Windows declared in `tauri.conf.json` are created *after* the setup
+            // hook, so "show the right window" can only be decided here.
+            tauri::RunEvent::Ready => {
+                if panel_running(handle) {
+                    // The panel is the window people open the app for; this one goes
+                    // back to the tray (a `visible: false` in the config does not
+                    // survive `maximized: true`, so hiding happens here instead).
+                    if let Some(window) = handle.get_webview_window("main") {
+                        let _ = window.hide();
+                    }
+                } else if let Some(window) = handle.get_webview_window("main") {
+                    // No panel (missing binary, failed spawn): without this the app
+                    // would start completely invisible.
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
             // The VST host owns the plugin instances (and their settings), and it
             // is a child process: give it a chance to write everything to disk
             // before the app goes away.
-            if matches!(event, tauri::RunEvent::Exit) {
+            tauri::RunEvent::Exit => {
                 if let Some(engine) = handle.try_state::<AudioEngine>() {
                     engine.shutdown_vst_host();
                 }
             }
+            _ => {}
         });
 }

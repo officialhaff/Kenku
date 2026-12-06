@@ -28,6 +28,19 @@ const streamValue = document.querySelector("#stream-value");
 const periodValue = document.querySelector("#period-value");
 const voicesValue = document.querySelector("#voices-value");
 const tabDsp = document.querySelector("#tab-dsp");
+const playBtn = document.querySelector("#play-btn");
+const prevBtn = document.querySelector("#prev-btn");
+const nextBtn = document.querySelector("#next-btn");
+const seek = document.querySelector("#seek");
+const playerName = document.querySelector("#player-name");
+const playerTime = document.querySelector("#player-time");
+const hotkeyModal = document.querySelector("#hotkey-modal");
+const hotkeyTitle = document.querySelector("#hotkey-title");
+const hotkeyCapture = document.querySelector("#hotkey-capture");
+const hotkeyError = document.querySelector("#hotkey-error");
+const hotkeySaveBtn = document.querySelector("#hotkey-save");
+const hotkeyClearBtn = document.querySelector("#hotkey-clear");
+const hotkeyCloseBtn = document.querySelector("#hotkey-close");
 const micSelect = document.querySelector("#mic-device");
 const micGain = document.querySelector("#mic-gain");
 const passthroughEnabled = document.querySelector("#passthrough-enabled");
@@ -47,6 +60,15 @@ let sounds = [];
 let masterTimer = 0;
 let micTimer = 0;
 let monitorTimer = 0;
+/// Last track the backend reported (id, playhead, length, playing).
+let currentTrack = null;
+/// True while the user drags the timeline, so polling does not fight the slider.
+let seeking = false;
+/// Tile currently marked as "the one playing", so the poll only touches it once.
+let markedId = null;
+/// Sound the hotkey popup is editing, and the combination being captured.
+let hotkeyTarget = null;
+let pendingHotkey = null;
 
 function setStatus(kind, text) {
   statusDot.className = "status-dot" + (kind ? ` ${kind}` : "");
@@ -86,17 +108,21 @@ function updateCount() {
         : `${sounds.length} sounds`;
 }
 
+/// The sounds the grid currently shows - also the order "next" walks through.
+function visibleSounds() {
+  const query = search.value.trim().toLowerCase();
+  if (!query) return sounds;
+  return sounds.filter(
+    (sound) =>
+      sound.name.toLowerCase().includes(query) ||
+      sound.folder.toLowerCase().includes(query),
+  );
+}
+
 /// Draws the tiles. Filtering is client-side: the list is already in memory, and
 /// a round trip per keystroke would be pointless.
 function renderGrid() {
-  const query = search.value.trim().toLowerCase();
-  const visible = query
-    ? sounds.filter(
-        (sound) =>
-          sound.name.toLowerCase().includes(query) ||
-          sound.folder.toLowerCase().includes(query),
-      )
-    : sounds;
+  const visible = visibleSounds();
 
   grid.innerHTML = "";
   if (visible.length === 0) {
@@ -104,7 +130,7 @@ function renderGrid() {
     empty.className = "sound-empty";
     empty.textContent =
       sounds.length === 0
-        ? "Point the panel at a folder with sounds and press Scan."
+        ? "Add sounds with Browse… - or add a whole folder at once."
         : "Nothing matches that filter.";
     grid.appendChild(empty);
     return;
@@ -112,6 +138,11 @@ function renderGrid() {
 
   const fragment = document.createDocumentFragment();
   for (const sound of visible) {
+    // The tile and its "remove" button are siblings: a button inside a button is
+    // invalid HTML and would swallow the click.
+    const cell = document.createElement("div");
+    cell.className = "sound-cell";
+
     const tile = document.createElement("button");
     tile.type = "button";
     tile.className = "sound-tile";
@@ -129,29 +160,77 @@ function renderGrid() {
       folder.textContent = sound.folder;
       tile.appendChild(folder);
     }
-    fragment.appendChild(tile);
+    if (sound.hotkey) {
+      // Bottom of the tile, in grey: the combination this sound answers to.
+      const badge = document.createElement("span");
+      badge.className = "sound-tile-hotkey";
+      badge.textContent = sound.hotkey;
+      tile.appendChild(badge);
+    }
+    cell.appendChild(tile);
+
+    const actions = document.createElement("div");
+    actions.className = "sound-actions";
+
+    const gear = document.createElement("button");
+    gear.type = "button";
+    gear.className = "sound-gear";
+    gear.dataset.id = String(sound.id);
+    gear.title = "Set a hotkey";
+    gear.textContent = "⚙";
+    actions.appendChild(gear);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "sound-remove";
+    remove.dataset.id = String(sound.id);
+    remove.title = "Remove from the library";
+    remove.textContent = "×";
+    actions.appendChild(remove);
+
+    cell.appendChild(actions);
+
+    fragment.appendChild(cell);
   }
   grid.appendChild(fragment);
+  // The tiles are new elements: let the next status poll re-mark the current one.
+  markedId = null;
 }
 
 async function loadEntries() {
-  sounds = await invoke("soundboard_entries");
+  applyEntries(await invoke("soundboard_entries"));
+}
+
+/// Replaces the grid with a list the backend just returned (add/scan/remove all
+/// answer with the whole list, so the UI never guesses).
+function applyEntries(entries) {
+  sounds = entries;
   updateCount();
   renderGrid();
 }
 
-async function scan() {
-  const folder = folderPath.value.trim();
-  if (!folder) {
-    setStatus("error", "Pick a folder first");
-    return;
-  }
-  setStatus("", "scanning…");
-  try {
-    sounds = await invoke("scan_folder", { folder });
-    updateCount();
-    renderGrid();
+/// Applies a `LibraryUpdate`: the whole list plus whatever the system refused to
+/// register (a hotkey another application already owns).
+function applyUpdate(update) {
+  applyEntries(update.sounds ?? []);
+  if (update.errors && update.errors.length > 0) {
+    setStatus("error", update.errors.join("; "));
+  } else {
     setStatus("running", "ready");
+  }
+}
+
+async function addFolder() {
+  let folder = folderPath.value.trim();
+  if (!folder) {
+    // Nothing typed: offer the native folder picker instead of doing nothing.
+    folder = (await invoke("pick_folder").catch(() => null)) || "";
+    if (!folder) return;
+    folderPath.value = folder;
+  }
+  setStatus("", "adding the folder…");
+  try {
+    applyUpdate(await invoke("scan_folder", { folder }));
   } catch (err) {
     setStatus("error", `${err}`);
   }
@@ -176,7 +255,7 @@ async function loadDevices() {
     cableHint.textContent =
       cables.length === 0
         ? "No virtual cable found - install VB-CABLE (or VoiceMeeter) to send sounds to Discord/OBS."
-        : "Taken from the DSP window; you can override it here.";
+        : "Taken from the DSP window; picking another one applies at once.";
     cableHint.classList.toggle("warn", cables.length === 0);
 
     // The monitor is opt-in: hearing your own memes is not what most people want
@@ -194,6 +273,14 @@ async function loadDevices() {
   }
 }
 
+
+/// Picks `name` in a device select, when that device is still listed.
+function selectDevice(select, name) {
+  if (!name) return;
+  if ([...select.options].some((option) => option.value === name)) {
+    select.value = name;
+  }
+}
 
 // --- Status ------------------------------------------------------------------
 //
@@ -225,6 +312,7 @@ async function refreshStatus() {
     // The headphone slider does nothing until a monitor device is actually open.
     monitorGain.disabled = !status.monitor_device;
     renderMic(status);
+    renderPlayer(status);
   } catch (err) {
     setStatus("error", `${err}`);
   } finally {
@@ -232,34 +320,307 @@ async function refreshStatus() {
   }
 }
 
+// --- Mini-player -------------------------------------------------------------
+//
+// One track at a time: a tile click makes that sound the current track, and the
+// transport in the title bar owns it from then on (pause, seek, next). The
+// playhead comes from the audio callback through `soundboard_status`, so what the
+// slider shows is what the cable is really playing.
+
+/// Mirrors the transport into the title bar and marks the playing tile.
+function renderPlayer(status) {
+  currentTrack = status.track ?? null;
+  const track = currentTrack;
+  playBtn.textContent = track && track.playing ? "⏸" : "▶";
+  playBtn.title = track && track.playing ? "Pause" : "Play";
+  seek.disabled = !track;
+
+  if (!track) {
+    playerName.textContent = "nothing selected";
+    playerTime.textContent = "0:00";
+    seek.value = "0";
+    markCurrent(null);
+    return;
+  }
+
+  const entry = sounds.find((sound) => sound.id === track.id);
+  playerName.textContent = entry ? entry.name : `#${track.id}`;
+  if (!seeking) {
+    playerTime.textContent = `${formatTime(track.position_ms)} / ${formatTime(track.duration_ms)}`;
+    const ratio = track.duration_ms > 0 ? track.position_ms / track.duration_ms : 0;
+    seek.value = String(Math.round(ratio * 1000));
+  }
+  markCurrent(track.id);
+}
+
+function markCurrent(id) {
+  if (markedId === id) return;
+  markedId = id;
+  for (const tile of grid.querySelectorAll(".sound-tile.is-playing")) {
+    tile.classList.remove("is-playing");
+  }
+  if (id == null) return;
+  const tile = grid.querySelector(`.sound-tile[data-id="${id}"]`);
+  if (tile) tile.classList.add("is-playing");
+}
+
+function formatTime(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+async function startTrack(id) {
+  try {
+    await invoke("play_track", { id });
+  } catch (err) {
+    setStatus("error", `${err}`);
+  }
+  await refreshStatus();
+}
+
+/// Previous / next in the visible order, wrapping around.
+async function stepTrack(delta) {
+  const list = visibleSounds();
+  if (list.length === 0) return;
+  const index = list.findIndex((sound) => sound.id === currentTrack?.id);
+  const next =
+    index < 0
+      ? delta > 0
+        ? 0
+        : list.length - 1
+      : (index + delta + list.length) % list.length;
+  await startTrack(list[next].id);
+}
+
+// --- Hotkey popup ------------------------------------------------------------
+//
+// The backend owns the rules (which keys are allowed, what is already taken), so
+// this side only turns a key press into a name and shows what comes back.
+
+/// `KeyboardEvent.code` -> the name the Rust parser knows. Layout-independent on
+/// purpose: pressing the physical Q key binds `Q`, whatever the layout prints.
+const CODE_NAMES = {
+  Space: "Space",
+  Tab: "Tab",
+  Backspace: "Backspace",
+  Insert: "Insert",
+  Delete: "Delete",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  ArrowLeft: "Left",
+  ArrowUp: "Up",
+  ArrowRight: "Right",
+  ArrowDown: "Down",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+  Backquote: "`",
+  NumpadAdd: "NumpadAdd",
+  NumpadSubtract: "NumpadSub",
+  NumpadMultiply: "NumpadMul",
+  NumpadDivide: "NumpadDiv",
+  NumpadDecimal: "NumpadDecimal",
+};
+
+function keyNameFromCode(code) {
+  if (!code) return null;
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^Numpad[0-9]$/.test(code)) return code;
+  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+  return CODE_NAMES[code] ?? null;
+}
+
+function hotkeyOpen() {
+  return !hotkeyModal.classList.contains("hidden");
+}
+
+function showHotkeyError(text) {
+  hotkeyError.textContent = text;
+}
+
+function openHotkey(id) {
+  hotkeyTarget = id;
+  const entry = sounds.find((sound) => sound.id === id);
+  hotkeyTitle.textContent = `Hotkey for ${entry ? entry.name : `#${id}`}`;
+  pendingHotkey = entry?.hotkey ?? null;
+  hotkeyCapture.textContent = pendingHotkey ?? "press a key…";
+  hotkeyCapture.classList.toggle("is-set", Boolean(pendingHotkey));
+  showHotkeyError("");
+  hotkeyModal.classList.remove("hidden");
+  hotkeyCapture.focus();
+}
+
+function closeHotkey() {
+  hotkeyTarget = null;
+  pendingHotkey = null;
+  hotkeyModal.classList.add("hidden");
+}
+
+async function saveHotkey() {
+  if (hotkeyTarget == null || !pendingHotkey) {
+    closeHotkey();
+    return;
+  }
+  try {
+    applyUpdate(await invoke("set_hotkey", { id: hotkeyTarget, hotkey: pendingHotkey }));
+    closeHotkey();
+  } catch (err) {
+    showHotkeyError(`${err}`);
+  }
+}
+
+async function clearHotkey() {
+  if (hotkeyTarget == null) {
+    closeHotkey();
+    return;
+  }
+  try {
+    applyUpdate(await invoke("set_hotkey", { id: hotkeyTarget, hotkey: null }));
+    closeHotkey();
+  } catch (err) {
+    showHotkeyError(`${err}`);
+  }
+}
+
+hotkeyCapture.addEventListener("keydown", (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+
+  if (event.code === "Escape") {
+    closeHotkey();
+    return;
+  }
+  // Enter with no modifiers saves; with modifiers it is the Enter key itself (which
+  // the backend refuses bare anyway).
+  if (event.code === "Enter" && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    saveHotkey();
+    return;
+  }
+
+  const modifiers = [];
+  if (event.ctrlKey) modifiers.push("Ctrl");
+  if (event.altKey) modifiers.push("Alt");
+  if (event.shiftKey) modifiers.push("Shift");
+  if (event.metaKey) modifiers.push("Win");
+
+  // A modifier on its own only updates the preview - it is not a combination yet.
+  if (/^(Control|Alt|Shift|Meta)/.test(event.code)) {
+    hotkeyCapture.textContent = modifiers.length ? `${modifiers.join("+")}+…` : "press a key…";
+    return;
+  }
+
+  const name = keyNameFromCode(event.code);
+  if (!name) {
+    showHotkeyError(`that key cannot be used here (${event.code})`);
+    return;
+  }
+  showHotkeyError("");
+  pendingHotkey = [...modifiers, name].join("+");
+  hotkeyCapture.textContent = pendingHotkey;
+  hotkeyCapture.classList.add("is-set");
+});
+
+hotkeyCapture.addEventListener("click", () => hotkeyCapture.focus());
+hotkeySaveBtn.addEventListener("click", saveHotkey);
+hotkeyClearBtn.addEventListener("click", clearHotkey);
+hotkeyCloseBtn.addEventListener("click", closeHotkey);
+hotkeyModal.addEventListener("click", (event) => {
+  // Clicking the dim background closes the popup, like the plugin picker.
+  if (event.target === hotkeyModal) closeHotkey();
+});
+
 // --- Actions -----------------------------------------------------------------
 
-// One delegated listener instead of one per tile: the grid is rebuilt on every
-// scan and on every filter keystroke.
+// A click makes the sound the current track: it plays from the top and the
+// mini-player takes it over.
 grid.addEventListener("click", async (event) => {
+  const gear = event.target.closest(".sound-gear");
+  if (gear) {
+    event.stopPropagation();
+    openHotkey(Number(gear.dataset.id));
+    return;
+  }
+  const remove = event.target.closest(".sound-remove");
+  if (remove) {
+    event.stopPropagation();
+    try {
+      applyUpdate(await invoke("remove_sound", { id: Number(remove.dataset.id) }));
+    } catch (err) {
+      setStatus("error", `${err}`);
+    }
+    return;
+  }
   const tile = event.target.closest(".sound-tile");
   if (!tile) return;
-  const id = Number(tile.dataset.id);
-  tile.classList.add("is-playing");
-  setTimeout(() => tile.classList.remove("is-playing"), 220);
+  await startTrack(Number(tile.dataset.id));
+});
+
+playBtn.addEventListener("click", async () => {
   try {
-    await invoke("play", { id });
+    await invoke("toggle_track");
+  } catch (err) {
+    setStatus("error", `${err}`);
+  }
+  await refreshStatus();
+});
+
+prevBtn.addEventListener("click", () => stepTrack(-1));
+nextBtn.addEventListener("click", () => stepTrack(1));
+
+// Dragging the timeline: the label follows the finger, the seek is sent once the
+// drag ends (and polling keeps its hands off the slider meanwhile).
+seek.addEventListener("pointerdown", () => {
+  seeking = true;
+});
+window.addEventListener("pointerup", () => {
+  seeking = false;
+});
+seek.addEventListener("input", () => {
+  const track = currentTrack;
+  if (!track || track.duration_ms <= 0) return;
+  const position = (Number(seek.value) / 1000) * track.duration_ms;
+  playerTime.textContent = `${formatTime(position)} / ${formatTime(track.duration_ms)}`;
+});
+seek.addEventListener("change", async () => {
+  const track = currentTrack;
+  seeking = false;
+  if (!track || track.duration_ms <= 0) return;
+  const position = (Number(seek.value) / 1000) * track.duration_ms;
+  try {
+    await invoke("seek_track", { positionMs: position });
+  } catch (err) {
+    setStatus("error", `${err}`);
+  }
+  await refreshStatus();
+});
+
+// Browse is the main way in: pick the files you actually want - they are added to
+// the list and remembered (Soundpad works the same way).
+browseBtn.addEventListener("click", async () => {
+  try {
+    const paths = await invoke("pick_sounds");
+    if (paths.length === 0) return; // cancelled: the library stays as it is
+    applyUpdate(await invoke("add_sounds", { paths }));
   } catch (err) {
     setStatus("error", `${err}`);
   }
 });
 
-browseBtn.addEventListener("click", async () => {
-  const folder = await invoke("pick_folder").catch(() => null);
-  if (!folder) return;
-  folderPath.value = folder;
-  await scan();
-});
-
-scanBtn.addEventListener("click", scan);
+// The folder route: everything inside it is added (and the path is remembered).
+scanBtn.addEventListener("click", addFolder);
 
 folderPath.addEventListener("keydown", (event) => {
-  if (event.key === "Enter") scan();
+  if (event.key === "Enter") addFolder();
 });
 
 search.addEventListener("input", renderGrid);
@@ -268,11 +629,20 @@ stopBtn.addEventListener("click", () => {
   invoke("stop_all").catch(() => {});
 });
 
-// Escape is the panic button people expect: silence everything.
+// Escape is the panic button people expect: silence everything. It closes the
+// hotkey popup first - stopping the track is the second meaning.
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    invoke("stop_all").catch(() => {});
-  }
+  if (event.key !== "Escape" || hotkeyOpen()) return;
+  invoke("stop_all").catch(() => {});
+});
+
+// Space is the transport key people expect - but not while typing in the filter or
+// capturing a hotkey.
+document.addEventListener("keydown", (event) => {
+  if (event.code !== "Space" || event.target.closest("input, select, textarea")) return;
+  if (hotkeyOpen()) return;
+  event.preventDefault();
+  playBtn.click();
 });
 
 // The slider is 0..150 % so a quiet meme can be pushed up; the player clamps at
@@ -359,18 +729,25 @@ micGain.addEventListener("input", () => {
   }, 120);
 });
 
-applyBtn.addEventListener("click", async () => {
+/// Re-opens the streams on whatever the selects say. Called on every device
+/// change: a select that shows something the backend is not playing is exactly the
+/// confusion this panel had, so the two can never disagree.
+async function applyDevices() {
   setStatus("", "opening devices…");
   try {
     await invoke("set_devices", {
       cable: cableSelect.value,
       monitor: monitorSelect.value,
     });
-    await refreshStatus();
   } catch (err) {
     setStatus("error", `${err}`);
   }
-});
+  await refreshStatus();
+}
+
+applyBtn.addEventListener("click", applyDevices);
+cableSelect.addEventListener("change", applyDevices);
+monitorSelect.addEventListener("change", applyDevices);
 
 measureBtn.addEventListener("click", async () => {
   measureBtn.disabled = true;
@@ -405,7 +782,34 @@ tabDsp.addEventListener("click", async () => {
   }
 });
 
+// --- Window show/hide animation ---------------------------------------------
+//
+// `window_fade.rs` hides the panel only after telling the page to fade itself out,
+// and tells it again once the window is back - the same two events and the same
+// CSS class the DSP window uses (`styles.css` animates `body`, the window
+// background sits on `html` so there is no white flash). Closing or minimizing the
+// panel therefore looks exactly like closing the DSP window.
+
+const WINDOW_HIDDEN_CLASS = "is-window-hidden";
+
+async function loadWindowAnimationListeners() {
+  try {
+    const { listen } = window.__TAURI__.event;
+    await listen("window-hide", () => {
+      document.documentElement.classList.add(WINDOW_HIDDEN_CLASS);
+    });
+    // The faded-out state is already painted, so dropping the class starts the
+    // fade back in right away - no extra frame needed.
+    await listen("window-show", () => {
+      document.documentElement.classList.remove(WINDOW_HIDDEN_CLASS);
+    });
+  } catch (err) {
+    // Without the events the window simply hides and shows without the fade.
+  }
+}
+
 async function init() {
+  loadWindowAnimationListeners();
   await loadDevices();
 
   const status = await invoke("soundboard_status").catch(() => null);
@@ -417,6 +821,13 @@ async function init() {
     if (status.latency_ms != null) {
       latencyValue.textContent = `${status.latency_ms.toFixed(1)} ms`;
     }
+    // The backend is the source of truth for the devices: the monitor (and the
+    // passthrough microphone) are remembered in `soundboard.json` and opened at
+    // startup, so a select that reads "none" while the headphones are playing
+    // would simply be lying. Devices that are gone keep the select at "none".
+    selectDevice(cableSelect, status.cable);
+    selectDevice(monitorSelect, status.monitor);
+    selectDevice(micSelect, status.mic);
   }
 
   await loadEntries().catch((err) => setStatus("error", `${err}`));

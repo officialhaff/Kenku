@@ -1,4 +1,4 @@
-//! Win32 window-procedure hook for "minimize to tray".
+//! Win32 window-procedure hook for "minimize to tray" - and for hiding the panel.
 //!
 //! Tao (and therefore Tauri) only reports a minimize *after* Windows has already
 //! minimized the window: `WindowEvent::Resized(0x0)` arrives when the window is
@@ -6,7 +6,11 @@
 //! window effects disabled the minimize is instant in the first place. The
 //! window procedure is subclassed here to see `WM_SYSCOMMAND`/`SC_MINIMIZE`
 //! *first*: the command is swallowed and the window runs the very same fade-out
-//! the close button uses before hiding into the tray.
+//! the close button uses before hiding.
+//!
+//! Both processes use this file. The panel has no tray icon of its own, but it hides
+//! exactly like the DSP window - the tray entry and the `Soundboard` tab bring it
+//! back, so a minimize that only shrank it into the taskbar would be the odd one out.
 
 use std::sync::OnceLock;
 
@@ -17,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDPROC,
 };
 
-use crate::tray;
+use crate::window_fade;
 
 /// The app has a single window and the hook lives for the whole run, so a static
 /// is enough - and it keeps the window procedure free of allocations.
@@ -31,7 +35,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // Swallow the command: Windows must not minimize the window, it has to
         // fade out and hide instead.
         if let Some(window) = WINDOW.get() {
-            tray::hide_to_tray(window);
+            window_fade::hide(window);
         }
         return LRESULT(0);
     }

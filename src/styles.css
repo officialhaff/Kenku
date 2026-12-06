@@ -1309,6 +1309,10 @@ body.slot-dragging * {
   animation: kenku-pop 0.16s var(--ease);
 }
 
+.modal.is-narrow {
+  max-width: 420px;
+}
+
 .modal-header {
   display: flex;
   align-items: center;
@@ -1534,11 +1538,21 @@ body.slot-dragging * {
   margin-top: 12px;
 }
 
+/* A tile plus the buttons that belong to it (hotkey, remove). The wrapper is what
+   the grid lays out, so the buttons can sit in the corner without nesting one
+   button inside another. */
+.sound-cell {
+  position: relative;
+  min-width: 0;
+}
+
 .sound-tile {
   appearance: none;
   display: flex;
   flex-direction: column;
   gap: 3px;
+  width: 100%;
+  height: 100%;
   min-height: 64px;
   padding: 10px 12px;
   font: inherit;
@@ -1579,6 +1593,8 @@ body.slot-dragging * {
   font-size: 13px;
   font-weight: 600;
   line-height: 1.25;
+  /* Room for the "⚙" and "×" that appear on hover. */
+  padding-right: 44px;
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -1596,6 +1612,89 @@ body.slot-dragging * {
   text-overflow: ellipsis;
 }
 
+/* The tile's corner buttons (hotkey, remove): invisible until the tile is hovered
+   or one of them is focused, so a full grid stays quiet. */
+.sound-actions {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.12s var(--ease);
+}
+
+.sound-cell:hover .sound-actions,
+.sound-actions:focus-within {
+  opacity: 1;
+}
+
+.sound-gear,
+.sound-remove {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted);
+  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    color 0.12s var(--ease),
+    border-color 0.12s var(--ease);
+}
+
+.sound-gear:hover {
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+
+.sound-remove:hover {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+/* The bound combination, at the bottom of the tile in grey. */
+.sound-tile-hotkey {
+  margin-top: auto;
+  padding-top: 2px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+/* The capture box in the hotkey popup: it takes the next key press. */
+.hotkey-capture {
+  margin: 12px 0;
+  padding: 16px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  cursor: pointer;
+  user-select: none;
+}
+
+.hotkey-capture:focus {
+  outline: 2px solid var(--accent-line);
+  outline-offset: 2px;
+}
+
+.hotkey-capture.is-set {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  border-style: solid;
+}
+
 .sound-empty {
   margin-top: 12px;
   padding: 22px 16px;
@@ -1609,6 +1708,53 @@ body.slot-dragging * {
 /* The filter box sits between the load row and the grid. */
 #search {
   margin-top: 8px;
+}
+
+/* --- Mini-player (title bar) ---------------------------------------------- */
+
+/* No surface of its own: the buttons and the timeline sit directly on the title
+   bar, so the player reads as part of the chrome rather than as a widget. */
+.player {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.player-track {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 190px;
+  min-width: 0;
+}
+
+.player-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.player-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.player-seek {
+  flex: 1;
+  min-width: 0;
+  height: 14px;
+  accent-color: var(--accent);
+}
+
+.player-time {
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* Range inputs that are not part of the tab strip (mic level). */

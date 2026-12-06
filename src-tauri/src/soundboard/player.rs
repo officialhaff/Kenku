@@ -33,8 +33,6 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::rt;
 
-/// How many sounds may play at the same time.
-pub const MAX_VOICES: usize = 24;
 /// Ids the mixer accepts. The panel assigns one id per file; a folder with more
 /// than this is truncated by the scanner.
 const LIBRARY_SLOTS: usize = 4096;
@@ -78,8 +76,14 @@ pub enum Command {
     Reset,
     /// Hand decoded, interleaved stereo PCM at the stream rate to the mixer.
     Add { id: u32, pcm: Arc<[f32]> },
-    Play { id: u32, gain: f32 },
-    StopAll,
+    /// Make `id` the current track and start it from the beginning.
+    Load { id: u32 },
+    /// Play / pause the current track (a finished track restarts).
+    Toggle,
+    /// Move the playhead, in frames of the stream.
+    Seek { frame: u64 },
+    /// Pause and rewind.
+    Stop,
     SetMaster(f32),
     /// Headphone level of the local monitor (independent of `SetMaster`).
     SetMonitor(f32),
@@ -87,6 +91,31 @@ pub enum Command {
     SetMic(f32),
     /// Emit the measurement tone; its first sample timestamps itself.
     Probe,
+}
+
+/// Live position of the current track, shared between the audio callback and the
+/// UI.
+///
+/// Only the cable mixer publishes it: the monitor plays the same track, but its
+/// clock drifts from the cable's by a few samples, which is inaudible and would
+/// only make the UI jump between two numbers.
+#[derive(Default)]
+pub struct TransportState {
+    id: AtomicU32,
+    pos_frames: AtomicU64,
+    duration_frames: AtomicU64,
+    playing: AtomicBool,
+}
+
+/// What the UI shows in the mini-player.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TrackState {
+    pub id: u32,
+    /// Playhead, milliseconds.
+    pub position_ms: f32,
+    /// Length of the track, milliseconds (0 when nothing is loaded).
+    pub duration_ms: f32,
+    pub playing: bool,
 }
 
 /// Monotonic nanoseconds since the first call, so both audio callbacks can stamp
@@ -149,10 +178,28 @@ impl Probe {
     }
 }
 
-struct Voice {
+/// The one sound the mini-player owns: pausable, seekable, restartable.
+struct Transport {
+    id: u32,
     pcm: Option<Arc<[f32]>>,
+    /// Frame the next block starts at.
     pos: usize,
-    gain: f32,
+    playing: bool,
+}
+
+impl Transport {
+    fn empty() -> Self {
+        Self {
+            id: 0,
+            pcm: None,
+            pos: 0,
+            playing: false,
+        }
+    }
+
+    fn frames(&self) -> usize {
+        self.pcm.as_ref().map(|pcm| pcm.len() / 2).unwrap_or(0)
+    }
 }
 
 /// Microphone audio waiting in front of one output stream.
@@ -193,7 +240,10 @@ enum MixerRole {
 struct Mixer {
     role: MixerRole,
     library: Vec<Option<Arc<[f32]>>>,
-    voices: Vec<Voice>,
+    /// The selected sound the mini-player owns (there is exactly one).
+    transport: Transport,
+    /// Position published to the UI; `None` on the monitor stream.
+    state: Option<Arc<TransportState>>,
     /// Level of the sounds on the cable (what the others hear).
     master: f32,
     /// Level of the local monitor (only the cable's counterpart uses it).
@@ -215,22 +265,21 @@ struct Mixer {
 }
 
 impl Mixer {
-    fn new(rate: u32, role: MixerRole, probe: Option<Arc<Probe>>, active: Arc<AtomicU32>) -> Self {
+    fn new(
+        rate: u32,
+        role: MixerRole,
+        state: Option<Arc<TransportState>>,
+        probe: Option<Arc<Probe>>,
+        active: Arc<AtomicU32>,
+    ) -> Self {
         let mut library = Vec::with_capacity(LIBRARY_SLOTS);
         library.resize_with(LIBRARY_SLOTS, || None);
-        let mut voices = Vec::with_capacity(MAX_VOICES);
-        for _ in 0..MAX_VOICES {
-            voices.push(Voice {
-                pcm: None,
-                pos: 0,
-                gain: 1.0,
-            });
-        }
         let tone_frames = ((rate as u64 * PROBE_TONE_MS as u64) / 1000) as usize;
         Self {
             role,
             library,
-            voices,
+            transport: Transport::empty(),
+            state,
             master: 0.5,
             monitor_gain: 0.5,
             probe,
@@ -274,36 +323,44 @@ impl Mixer {
                 for slot in self.library.iter_mut() {
                     *slot = None;
                 }
-                for voice in self.voices.iter_mut() {
-                    voice.pcm = None;
-                    voice.pos = 0;
-                }
+                self.transport = Transport::empty();
             }
             Command::Add { id, pcm } => {
                 if let Some(slot) = self.library.get_mut(id as usize) {
                     *slot = Some(pcm);
                 }
             }
-            Command::Play { id, gain } => {
+            Command::Load { id } => {
                 let Some(pcm) = self.library.get(id as usize).and_then(|slot| slot.clone()) else {
                     return;
                 };
-                // A free voice if there is one, otherwise the oldest one is
-                // recycled - retriggering must never silently do nothing.
-                let index = self
-                    .voices
-                    .iter()
-                    .position(|voice| voice.pcm.is_none())
-                    .unwrap_or(0);
-                let voice = &mut self.voices[index];
-                voice.pcm = Some(pcm);
-                voice.pos = 0;
-                voice.gain = gain.clamp(0.0, 2.0);
+                self.transport = Transport {
+                    id,
+                    pcm: Some(pcm),
+                    pos: 0,
+                    playing: true,
+                };
             }
-            Command::StopAll => {
-                for voice in self.voices.iter_mut() {
-                    voice.pcm = None;
+            Command::Toggle => {
+                if self.transport.pcm.is_none() {
+                    return;
                 }
+                // A finished track plays again from the top, the way every player
+                // in the world behaves.
+                if self.transport.pos >= self.transport.frames() {
+                    self.transport.pos = 0;
+                }
+                self.transport.playing = !self.transport.playing;
+            }
+            Command::Seek { frame } => {
+                if self.transport.pcm.is_some() {
+                    let last = self.transport.frames().saturating_sub(1);
+                    self.transport.pos = (frame as usize).min(last);
+                }
+            }
+            Command::Stop => {
+                self.transport.playing = false;
+                self.transport.pos = 0;
             }
             Command::SetMaster(value) => self.master = value.clamp(0.0, 2.0),
             Command::SetMonitor(value) => self.monitor_gain = value.clamp(0.0, 2.0),
@@ -331,37 +388,34 @@ impl Mixer {
 
         let master = self.bus_gain();
         let mut active = 0u32;
-        for voice in self.voices.iter_mut() {
-            let Some(pcm) = voice.pcm.clone() else {
-                continue;
-            };
-            let pcm_frames = pcm.len() / 2;
-            let remaining = pcm_frames.saturating_sub(voice.pos);
-            let take = remaining.min(frames);
-            if take == 0 {
-                voice.pcm = None;
-                continue;
-            }
-            let gain = voice.gain * master;
-            let start = voice.pos * 2;
-            if channels == 1 {
-                for f in 0..take {
-                    let l = pcm[start + f * 2];
-                    let r = pcm[start + f * 2 + 1];
-                    data[f] += (l + r) * 0.5 * gain;
+        if self.transport.playing {
+            if let Some(pcm) = self.transport.pcm.clone() {
+                let total = pcm.len() / 2;
+                let take = total.saturating_sub(self.transport.pos).min(frames);
+                if take > 0 {
+                    let start = self.transport.pos * 2;
+                    if channels == 1 {
+                        for f in 0..take {
+                            let left = pcm[start + f * 2];
+                            let right = pcm[start + f * 2 + 1];
+                            data[f] += (left + right) * 0.5 * master;
+                        }
+                    } else {
+                        for f in 0..take {
+                            let base = f * channels;
+                            data[base] += pcm[start + f * 2] * master;
+                            data[base + 1] += pcm[start + f * 2 + 1] * master;
+                        }
+                    }
+                    self.transport.pos += take;
                 }
-            } else {
-                for f in 0..take {
-                    let base = f * channels;
-                    data[base] += pcm[start + f * 2] * gain;
-                    data[base + 1] += pcm[start + f * 2 + 1] * gain;
+                if self.transport.pos >= total {
+                    // Finished: park at the end, so the UI shows a full timeline and
+                    // the play button becomes "play from the top" again.
+                    self.transport.playing = false;
+                } else {
+                    active = 1;
                 }
-            }
-            voice.pos += take;
-            if voice.pos >= pcm_frames {
-                voice.pcm = None;
-            } else {
-                active += 1;
             }
         }
 
@@ -396,6 +450,22 @@ impl Mixer {
             *sample = sample.clamp(-1.0, 1.0);
         }
         self.active.store(active, Ordering::Relaxed);
+        self.publish();
+    }
+
+    /// Hands the UI the current position - three relaxed stores per block.
+    fn publish(&self) {
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        state.id.store(self.transport.id, Ordering::Relaxed);
+        state
+            .pos_frames
+            .store(self.transport.pos as u64, Ordering::Relaxed);
+        state
+            .duration_frames
+            .store(self.transport.frames() as u64, Ordering::Relaxed);
+        state.playing.store(self.transport.playing, Ordering::Relaxed);
     }
 
     /// The level the sounds are played at on this side of the panel: the cable
@@ -561,6 +631,8 @@ pub struct Player {
     _mic: Option<cpal::Stream>,
     mic_xruns: Arc<AtomicU32>,
     mic_slips: Arc<AtomicU32>,
+    /// Position of the current track, published by the cable mixer.
+    transport: Arc<TransportState>,
 }
 
 impl Player {
@@ -575,6 +647,7 @@ impl Player {
         let host = cpal::default_host();
         let probe = Arc::new(Probe::default());
         let active = Arc::new(AtomicU32::new(0));
+        let transport = Arc::new(TransportState::default());
         let mic_xruns = Arc::new(AtomicU32::new(0));
         let mic_slips = Arc::new(AtomicU32::new(0));
         let monitor_wanted = !monitor.is_empty() && monitor != cable;
@@ -632,6 +705,8 @@ impl Player {
             &host,
             cable,
             MixerRole::Cable,
+            // Only the cable publishes the playhead: one clock, no jumping.
+            Some(Arc::clone(&transport)),
             Some(Arc::clone(&probe)),
             Arc::clone(&active),
             cable_feed,
@@ -644,6 +719,7 @@ impl Player {
                 &host,
                 monitor,
                 MixerRole::Monitor,
+                None,
                 None,
                 Arc::clone(&active),
                 monitor_feed,
@@ -686,6 +762,7 @@ impl Player {
             _mic: mic_stream,
             mic_xruns,
             mic_slips,
+            transport,
         })
     }
 
@@ -751,12 +828,46 @@ impl Player {
         self.send(Command::Add { id, pcm })
     }
 
-    pub fn play(&mut self, id: u32, gain: f32) -> Result<(), String> {
-        self.send(Command::Play { id, gain })
+    /// Makes `id` the current track and starts it from the beginning.
+    pub fn load(&mut self, id: u32) -> Result<(), String> {
+        self.send(Command::Load { id })
     }
 
-    pub fn stop_all(&mut self) {
-        let _ = self.send(Command::StopAll);
+    /// Play / pause. A finished track restarts from the top.
+    pub fn toggle(&mut self) -> Result<(), String> {
+        self.send(Command::Toggle)
+    }
+
+    /// Moves the playhead; the mixer clamps it to the track length.
+    pub fn seek(&mut self, position_ms: f32) {
+        let rate = self.cable.info.sample_rate.max(1) as f64;
+        let frame = (position_ms.max(0.0) as f64 * rate / 1000.0) as u64;
+        let _ = self.send(Command::Seek { frame });
+    }
+
+    /// Pause and rewind.
+    pub fn stop(&mut self) {
+        let _ = self.send(Command::Stop);
+    }
+
+    /// The playhead the mini-player shows - published by the cable mixer only.
+    pub fn track_state(&self) -> Option<TrackState> {
+        let duration = self.transport.duration_frames.load(Ordering::Relaxed);
+        if duration == 0 {
+            return None;
+        }
+        let rate = self.cable.info.sample_rate.max(1) as f64;
+        let position = self
+            .transport
+            .pos_frames
+            .load(Ordering::Relaxed)
+            .min(duration);
+        Some(TrackState {
+            id: self.transport.id.load(Ordering::Relaxed),
+            position_ms: (position as f64 * 1000.0 / rate) as f32,
+            duration_ms: (duration as f64 * 1000.0 / rate) as f32,
+            playing: self.transport.playing.load(Ordering::Relaxed),
+        })
     }
 
     pub fn set_master(&mut self, value: f32) {
@@ -783,7 +894,7 @@ impl Player {
             );
         }
         // The click must be the only thing on the cable while we measure.
-        self.stop_all();
+        self.stop();
         std::thread::sleep(PROBE_FLUSH);
 
         let mut results: Vec<f32> = Vec::with_capacity(PROBE_TRIALS);
@@ -827,6 +938,7 @@ fn build_endpoint(
     host: &cpal::Host,
     device_name: &str,
     role: MixerRole,
+    state: Option<Arc<TransportState>>,
     probe: Option<Arc<Probe>>,
     active: Arc<AtomicU32>,
     mic: Option<Consumer<f32>>,
@@ -836,7 +948,7 @@ fn build_endpoint(
     let device = pick_output(host, device_name)?;
     let plan = plan_for(&device)?;
     let (tx, rx) = RingBuffer::<Command>::new(COMMAND_CAPACITY);
-    let mut mixer = Mixer::new(plan.rate, role, probe, active);
+    let mut mixer = Mixer::new(plan.rate, role, state, probe, active);
     if let Some(feed) = mic {
         // Three device periods of slack. `period_frames` is 0 only when the
         // backend cannot tell, in which case 10 ms is the shared-mode default and
@@ -1275,27 +1387,51 @@ mod tests {
         assert_eq!(paired_capture("Микрофон (fifine Microphone)", &inputs), None);
     }
 
-    /// The mixer is the only place that touches samples, so it is worth one test
-    /// that does not need a device: two voices sum, the master applies and the
-    /// output never leaves [-1, 1].
+    /// The transport is what the mini-player drives: it plays, pauses, seeks and
+    /// parks at the end - all through the same command ring the UI uses.
     #[test]
-    fn mixer_sums_voices_and_clamps() {
+    fn transport_plays_pauses_seeks_and_finishes() {
         let active = Arc::new(AtomicU32::new(0));
-        let mut mixer = Mixer::new(48_000, MixerRole::Cable, None, active);
-        let pcm: Arc<[f32]> = Arc::from(vec![0.8f32; 8 * 2]);
-        mixer.apply(Command::Add {
-            id: 7,
-            pcm: Arc::clone(&pcm),
-        });
+        let state = Arc::new(TransportState::default());
+        let mut mixer = Mixer::new(
+            48_000,
+            MixerRole::Cable,
+            Some(Arc::clone(&state)),
+            None,
+            active,
+        );
+
+        // 8 frames of 0.5, so a 4-frame block is exactly half the track.
+        let pcm: Arc<[f32]> = Arc::from(vec![0.5f32; 8 * 2]);
+        mixer.apply(Command::Add { id: 3, pcm });
         mixer.apply(Command::SetMaster(1.0));
-        mixer.apply(Command::Play { id: 7, gain: 1.0 });
-        mixer.apply(Command::Play { id: 7, gain: 1.0 });
+        mixer.apply(Command::Load { id: 3 });
 
         let mut block = vec![0.0f32; 4 * 2];
         mixer.render(&mut block, 2);
+        assert!(block.iter().all(|sample| (*sample - 0.5).abs() < 1e-6));
+        assert_eq!(state.pos_frames.load(Ordering::Relaxed), 4);
 
-        assert_eq!(mixer.active.load(Ordering::Relaxed), 2);
-        assert!(block.iter().all(|sample| (*sample - 1.0).abs() < 1e-6));
+        // Pause: the next block is silent and the playhead stays put.
+        mixer.apply(Command::Toggle);
+        let mut silent = vec![0.0f32; 4 * 2];
+        mixer.render(&mut silent, 2);
+        assert!(silent.iter().all(|sample| *sample == 0.0));
+        assert_eq!(state.pos_frames.load(Ordering::Relaxed), 4);
+        assert!(!state.playing.load(Ordering::Relaxed));
+
+        // Seek back to the start and resume: the first block is audible again.
+        mixer.apply(Command::Seek { frame: 0 });
+        mixer.apply(Command::Toggle);
+        mixer.render(&mut block, 2);
+        assert!(block.iter().all(|sample| (*sample - 0.5).abs() < 1e-6));
+
+        // Play past the end: the transport parks there and stops.
+        let mut rest = vec![0.0f32; 8 * 2];
+        mixer.render(&mut rest, 2);
+        assert!(!state.playing.load(Ordering::Relaxed), "the track finished");
+        assert_eq!(state.pos_frames.load(Ordering::Relaxed), 8);
+        assert_eq!(state.duration_frames.load(Ordering::Relaxed), 8);
     }
 
     /// End to end on real hardware: decode a generated WAV, play it into the
@@ -1331,9 +1467,12 @@ mod tests {
         std::fs::remove_file(&wav).ok();
 
         player.add(7, pcm).expect("hand the sound to the mixer");
-        player.play(7, 1.0).expect("play");
+        player.load(7).expect("start the track");
         std::thread::sleep(Duration::from_millis(150));
-        assert_eq!(player.active_voices(), 1, "the sound is playing");
+        let track = player.track_state().expect("the transport knows the track");
+        assert_eq!(track.id, 7);
+        assert!(track.playing, "the sound is playing");
+        assert!(track.position_ms > 0.0, "the playhead moved");
 
         let measured = player.measure().expect("measurement");
         eprintln!("[{cable}] measured round trip: {measured:?} ms");
@@ -1352,14 +1491,14 @@ mod tests {
         let pcm: Arc<[f32]> = Arc::from(vec![0.5f32; 4 * 2]);
         let render = |role: MixerRole, master: f32, monitor: f32| {
             let active = Arc::new(AtomicU32::new(0));
-            let mut mixer = Mixer::new(48_000, role, None, active);
+            let mut mixer = Mixer::new(48_000, role, None, None, active);
             mixer.apply(Command::Add {
                 id: 1,
                 pcm: Arc::clone(&pcm),
             });
             mixer.apply(Command::SetMaster(master));
             mixer.apply(Command::SetMonitor(monitor));
-            mixer.apply(Command::Play { id: 1, gain: 1.0 });
+            mixer.apply(Command::Load { id: 1 });
             let mut block = vec![0.0f32; 4 * 2];
             mixer.render(&mut block, 2);
             block[0]
@@ -1379,7 +1518,7 @@ mod tests {
         let slips = Arc::new(AtomicU32::new(0));
         let (mut tx, rx) = RingBuffer::<f32>::new(4096);
 
-        let mut mixer = Mixer::new(48_000, MixerRole::Cable, None, active);
+        let mut mixer = Mixer::new(48_000, MixerRole::Cable, None, None, active);
         mixer.attach_mic(rx, 480, Arc::clone(&xruns), Arc::clone(&slips));
 
         let mut block = vec![0.0f32; 240 * 2];
@@ -1414,7 +1553,7 @@ mod tests {
         let slips = Arc::new(AtomicU32::new(0));
         let (mut tx, rx) = RingBuffer::<f32>::new(8192);
 
-        let mut mixer = Mixer::new(48_000, MixerRole::Cable, None, active);
+        let mut mixer = Mixer::new(48_000, MixerRole::Cable, None, None, active);
         mixer.attach_mic(rx, 480, Arc::clone(&xruns), Arc::clone(&slips));
 
         // Twice the target: one block is played, the surplus is dropped.

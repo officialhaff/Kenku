@@ -81,13 +81,6 @@ function setStatus(kind, text) {
 }
 
 function setRunning(value) {
-  // The tray menu mirrors the transport buttons (Start/Stop); only tell it when
-  // the state really changes - `refreshStats` calls this once a second.
-  if (value !== running) {
-    invoke("set_tray_running", { running: value }).catch(() => {
-      // No tray icon means nothing to update; the window keeps working.
-    });
-  }
   running = value;
   startBtn.disabled = value;
   stopBtn.disabled = !value;
@@ -530,24 +523,11 @@ async function runMicPreview() {
 
 // --- System tray ------------------------------------------------------------
 //
-// The tray icon and its menu live in Rust (`src-tauri/src/tray.rs`). Start/Stop
-// there are forwarded here, so the device picks, the transport buttons and the
-// status text stay in sync. Closing or minimizing the window only hides it -
-// quitting is a menu entry.
-
-async function loadTrayListeners() {
-  try {
-    const { listen } = window.__TAURI__.event;
-    await listen("tray-start", () => {
-      if (!running) start();
-    });
-    await listen("tray-stop", () => {
-      if (running) stop();
-    });
-  } catch (err) {
-    // No tray icon: the window itself still works.
-  }
-}
+// The tray icon and its menu live in Rust (`src-tauri/src/tray.rs`): `DSP` and
+// `Soundboard` bring a window up, `Закрыть приложение` really quits. The transport
+// deliberately has no tray entries - it needs the device pickers next to it, so it
+// stays in the window. Closing or minimizing only hides the window; quitting is a
+// menu entry.
 
 // --- Window show/hide animation ---------------------------------------------
 //
@@ -1980,7 +1960,6 @@ document.addEventListener("keydown", (event) => {
 
 async function init() {
   loadScanListener();
-  loadTrayListeners();
   loadWindowAnimationListeners();
   // The mic test bar runs on its own clock: it polls the engine and animates
   // the level independently of the once-a-second stats refresh.

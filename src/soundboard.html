@@ -28,15 +28,37 @@
       </nav>
 
       <div class="topbar-actions">
+        <!-- Mini-player: sits left of the status line. The tile click selects the
+             track, these three buttons drive it. -->
+        <div class="player" id="player">
+          <button id="prev-btn" class="btn btn-ghost btn-icon" title="Previous sound">⏮</button>
+          <button id="play-btn" class="btn btn-ghost btn-icon" title="Play / pause">▶</button>
+          <button id="next-btn" class="btn btn-ghost btn-icon" title="Next sound">⏭</button>
+          <div class="player-track">
+            <span class="player-name" id="player-name">nothing selected</span>
+            <div class="player-line">
+              <input
+                id="seek"
+                class="player-seek"
+                type="range"
+                min="0"
+                max="1000"
+                step="1"
+                value="0"
+                aria-label="Track position"
+              />
+              <span class="player-time" id="player-time">0:00</span>
+            </div>
+          </div>
+        </div>
+
+        <button id="stop-btn" class="btn" title="Stop the track">Stop</button>
+
+        <!-- The transport status stays on the far right. -->
         <div class="status" title="Sound panel status">
           <span id="status-dot" class="status-dot"></span>
           <span id="status-text">starting…</span>
         </div>
-        <label class="master" title="Volume of the sounds on the cable - what the other application hears">
-          <span>sounds</span>
-          <input id="master" type="range" min="0" max="150" step="1" value="50" />
-        </label>
-        <button id="stop-btn" class="btn" title="Stop every playing sound">Stop all</button>
       </div>
     </header>
 
@@ -49,7 +71,11 @@
           </div>
 
           <div class="vst-load">
-            <button id="browse-btn" class="btn" title="Choose the folder with your sounds">
+            <button
+              id="browse-btn"
+              class="btn btn-primary"
+              title="Add individual sound files (multi-select)"
+            >
               Browse…
             </button>
             <input
@@ -60,8 +86,12 @@
               autocomplete="off"
               spellcheck="false"
             />
-            <button id="scan-btn" class="btn btn-primary" title="Scan the folder again">
-              Scan
+            <button
+              id="scan-btn"
+              class="btn"
+              title="Add every sound in this folder (asks for one when the field is empty)"
+            >
+              Add folder
             </button>
           </div>
 
@@ -77,8 +107,9 @@
           <div class="sound-grid" id="sound-grid"></div>
 
           <p class="field-hint">
-            Click a tile to send it to the virtual cable. Nothing is decoded until the
-            first click; the panel keeps the stream open, so the second click is instant.
+            <b>Browse…</b> adds the files you pick and remembers them; <b>Add folder</b>
+            takes every sound in the folder. Click a tile to play it into the cable - it
+            is decoded on first use - and <b>×</b> removes it from the list.
           </p>
         </section>
       </div>
@@ -100,10 +131,15 @@
             <select id="monitor-device"></select>
           </label>
 
+          <label class="field">
+            <span class="field-label">Sounds · what the others hear (cable)</span>
+            <input id="master" class="slider" type="range" min="0" max="150" step="1" value="50" />
+          </label>
+
           <!-- The monitor has its own level: the sounds can be at 100 % in the
                cable (what the others hear) and quiet in the headphones. -->
-          <label class="field" id="monitor-gain-field">
-            <span class="field-label">Headphone volume · only you hear this</span>
+          <label class="field">
+            <span class="field-label">Headphones · only you hear this</span>
             <input
               id="monitor-gain"
               class="slider"
@@ -115,8 +151,12 @@
             />
           </label>
 
-          <button id="apply-btn" class="btn" title="Re-open the streams on these devices">
-            Apply devices
+          <button
+            id="apply-btn"
+            class="btn"
+            title="Re-open the streams (picking a device already applies it; this is for a device that came back)"
+          >
+            Reopen devices
           </button>
         </section>
 
@@ -177,5 +217,39 @@
         </section>
       </aside>
     </main>
+
+    <!-- Hotkey popup: opened from the gear on a tile. The capture box takes the
+         next key press and hands the combination to the backend, which is the one
+         that validates it and registers it globally. -->
+    <div id="hotkey-modal" class="modal-overlay hidden">
+      <div class="modal is-narrow">
+        <div class="modal-header">
+          <span class="modal-title" id="hotkey-title">Hotkey</span>
+          <button id="hotkey-close" class="btn btn-ghost">Close</button>
+        </div>
+
+        <p class="field-hint">
+          Press the combination you want. Letters and digits need Ctrl, Alt or Shift;
+          F-keys and the numpad work on their own. Escape closes this window.
+        </p>
+
+        <div
+          id="hotkey-capture"
+          class="hotkey-capture"
+          tabindex="0"
+          role="button"
+          aria-label="Press the hotkey"
+        >
+          press a key…
+        </div>
+
+        <p class="field-hint warn" id="hotkey-error"></p>
+
+        <div class="modal-actions">
+          <button id="hotkey-clear" class="btn btn-ghost">Clear</button>
+          <button id="hotkey-save" class="btn btn-primary">Done</button>
+        </div>
+      </div>
+    </div>
   </body>
 </html>

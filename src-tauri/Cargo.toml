@@ -1,6 +1,6 @@
 [package]
 name = "kenku"
-version = "1.0.0"
+version = "1.5.0"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
@@ -95,6 +95,9 @@ windows = { version = "0.101", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
+    # `RegisterHotKey` and the `MOD_*` modifiers live in KeyboardAndMouse
+    # (see `src/soundboard/hotkeys.rs`).
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Gdi",
 ] }
 
