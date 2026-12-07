@@ -15,10 +15,13 @@ pub mod library;
 pub mod player;
 pub mod settings;
 
-// The device list and the MMCSS helpers are the *same files* the voice changer
-// uses: included through `#[path]` so the two can never drift apart, and so the
-// panel does not have to link the whole `kenku_lib` (VST host, denoisers, 5 MB of
-// model weights) just to enumerate endpoints.
+// The device list, the mono/stereo channel mapping and the MMCSS helpers are the
+// *same files* the voice changer uses: included through `#[path]` so the two can
+// never drift apart, and so the panel does not have to link the whole `kenku_lib`
+// (VST host, denoisers, 5 MB of model weights) just to enumerate endpoints.
+#[path = "../audio/channels.rs"]
+#[allow(dead_code)] // shared with `audio/mod.rs`; the panel needs the mapping only
+pub mod channels;
 #[path = "../audio/device.rs"]
 #[allow(dead_code)] // shared with `audio/mod.rs`; the panel needs the list only
 pub mod device;
@@ -33,6 +36,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use serde::Serialize;
 
+use channels::InputChannelMode;
 use crate::routing::Routing;
 
 /// What the panel shows in its status card.
@@ -64,6 +68,10 @@ pub struct SoundboardStatus {
     /// Microphone the passthrough captures (empty = system default).
     pub mic: String,
     pub mic_gain: f32,
+    /// Which of the microphone's channels feed the cable: `stereo`, `left`,
+    /// `right` or `mix`. A single microphone on an audio interface arrives on one
+    /// channel of a stereo endpoint, so `stereo` would put the voice on one side.
+    pub mic_channels: String,
     /// The microphone capture, when it is really running.
     pub mic_info: Option<player::StreamInfo>,
     /// Why passthrough is on but not capturing (device busy, not found, ...).
@@ -102,6 +110,10 @@ struct Inner {
     /// microphone the DSP window picked, so it "just works" after one setup.
     mic: String,
     mic_gain: f32,
+    /// How that microphone's device channels are folded into the cable. The panel
+    /// has its own copy of the DSP window's choice: they are separate processes and
+    /// may well be pointed at different microphones.
+    mic_channels: InputChannelMode,
     error: Option<String>,
 }
 
@@ -161,6 +173,7 @@ impl Soundboard {
                 passthrough: settings.passthrough,
                 mic,
                 mic_gain: settings.mic_gain,
+                mic_channels: InputChannelMode::parse(&settings.mic_channels),
                 error: None,
             }),
         };
@@ -192,6 +205,7 @@ impl Soundboard {
                 monitor_gain: inner.monitor_gain,
                 mic: inner.mic.clone(),
                 mic_gain: inner.mic_gain,
+                mic_channels: inner.mic_channels.as_str().to_string(),
                 passthrough: inner.passthrough,
                 folder: inner.folder.clone(),
                 sounds: inner
@@ -224,6 +238,7 @@ impl Soundboard {
         // microphone does, which keeps the audio callback lock free.
         let mic = inner.passthrough.then(|| player::MicConfig {
             device: inner.mic.clone(),
+            channels: inner.mic_channels,
         });
         let gain = inner.mic_gain;
         let headphone = inner.monitor_gain;
@@ -306,6 +321,28 @@ impl Soundboard {
         let passthrough = {
             let mut inner = self.inner.lock();
             inner.mic = device;
+            inner.passthrough
+        };
+        let result = if passthrough {
+            self.reopen()
+        } else {
+            Ok(())
+        };
+        self.persist();
+        result
+    }
+
+    /// Which of the microphone's channels feed the cable (`stereo`, `left`, `right`
+    /// or `mix`).
+    ///
+    /// Re-opens like `set_mic`: the mapping lives inside the capture callback, and a
+    /// capture stream cannot be rewired while it runs. An unknown value is not an
+    /// error (it means `stereo`): the picker is rebuilt from `status()`, and a stale
+    /// string in `soundboard.json` must never leave the panel mute.
+    pub fn set_mic_channels(&self, value: &str) -> Result<(), String> {
+        let passthrough = {
+            let mut inner = self.inner.lock();
+            inner.mic_channels = InputChannelMode::parse(value);
             inner.passthrough
         };
         let result = if passthrough {
@@ -589,6 +626,7 @@ impl Soundboard {
             passthrough: inner.passthrough,
             mic: inner.mic.clone(),
             mic_gain: inner.mic_gain,
+            mic_channels: inner.mic_channels.as_str().to_string(),
             mic_info: inner
                 .player
                 .as_ref()

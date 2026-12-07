@@ -193,6 +193,24 @@
             <select id="mic-device"></select>
           </label>
 
+          <!-- Mono sources: an interface feeds a single microphone into the left
+               channel of a stereo endpoint (input 1 -> left, input 2 -> right), so
+               with the raw mapping the voice would only be heard on one side of the
+               cable. Only shown for a microphone with more than one channel. -->
+          <label class="field" id="mic-channels-field" hidden>
+            <span class="field-label">Input channels · mono source</span>
+            <select id="mic-channels">
+              <option value="stereo" selected>Stereo · as the device sends it</option>
+              <option value="left">Mono · channel 1 (left) → both sides</option>
+              <option value="right">Mono · channel 2 (right) → both sides</option>
+              <option value="mix">Mono · channels 1+2 mixed</option>
+            </select>
+            <span class="field-hint">
+              Only needed when your voice is heard on one side: pick the channel the
+              microphone arrives on and it is copied to both.
+            </span>
+          </label>
+
           <label class="field">
             <span class="field-head">
               <span class="field-label">Mic level</span>

@@ -24,6 +24,7 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample, SupportedStreamConfig}
 use parking_lot::Mutex;
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::audio::channels::{InputChannelMode, fold_frame};
 use crate::audio::dsp::{DspChain, DspCommand, DspState, DspStatus, MAX_DSP_SLOTS};
 use crate::audio::effects::EffectKind;
 use crate::audio::host::{HostManager, VstIo, VstStatus};
@@ -339,15 +340,20 @@ impl AudioEngine {
     ///
     /// * `monitor` - local monitoring device (headphones/speakers), optional.
     /// * `output` - extra destination such as a virtual cable, optional.
+    /// * `input_channels` - which device channels feed the bus (see
+    ///   [`InputChannelMode`]): a mono microphone on a stereo endpoint has to be
+    ///   copied into both bus channels or it is only heard on one side.
     ///
-    /// At least one of them must be given; the processed audio is written to
-    /// every destination independently (own ring buffer, own clock domain).
+    /// At least one of the destinations must be given; the processed audio is
+    /// written to every destination independently (own ring buffer, own clock
+    /// domain).
     pub fn start(
         &self,
         input_name: &str,
         monitor: Option<&str>,
         output: Option<&str>,
         buffer_size: u32,
+        input_channels: InputChannelMode,
     ) -> Result<(), String> {
         let mut inner = self.inner.lock();
 
@@ -385,9 +391,10 @@ impl AudioEngine {
         };
 
         eprintln!(
-            "[audio] in: {sample_rate} Hz / {device_input_channels} ch ({:?}), bus: {channels} ch, \
-             block: {block_frames}, monitor: {monitor:?}, output: {output:?}",
+            "[audio] in: {sample_rate} Hz / {device_input_channels} ch ({:?}), bus: {channels} ch \
+             from {:?}, block: {block_frames}, monitor: {monitor:?}, output: {output:?}",
             input_config.sample_format(),
+            input_channels.as_str(),
         );
 
         // Destinations are opened one by one: a broken virtual cable must not
@@ -442,6 +449,7 @@ impl AudioEngine {
             block,
             device_input_channels,
             channels,
+            input_channels,
             capacity,
             Arc::clone(&self.stats),
         )?;
@@ -1295,6 +1303,7 @@ fn build_input(
     block: u32,
     device_channels: usize,
     pipeline_channels: usize,
+    mode: InputChannelMode,
     capacity: usize,
     stats: Arc<EngineStats>,
 ) -> Result<(cpal::Stream, Consumer<f32>), String> {
@@ -1312,6 +1321,7 @@ fn build_input(
             format,
             device_channels,
             pipeline_channels,
+            mode,
             producer,
             Arc::clone(&stats),
         ) {
@@ -1328,6 +1338,7 @@ fn input_stream_of(
     format: SampleFormat,
     device_channels: usize,
     pipeline_channels: usize,
+    mode: InputChannelMode,
     producer: Producer<f32>,
     stats: Arc<EngineStats>,
 ) -> Result<cpal::Stream, String> {
@@ -1338,6 +1349,7 @@ fn input_stream_of(
                 config,
                 device_channels,
                 pipeline_channels,
+                mode,
                 producer,
                 stats,
             )
@@ -1363,6 +1375,7 @@ fn make_input_stream<T>(
     config: cpal::StreamConfig,
     device_channels: usize,
     pipeline_channels: usize,
+    mode: InputChannelMode,
     mut producer: Producer<f32>,
     stats: Arc<EngineStats>,
 ) -> Result<cpal::Stream, String>
@@ -1390,7 +1403,8 @@ where
                     boosted = true;
                     rt::enter_pro_audio();
                 }
-                let frames = convert_input(data, device_channels, pipeline_channels, &mut scratch);
+                let frames =
+                    convert_input(data, device_channels, pipeline_channels, mode, &mut scratch);
                 if frames == 0 {
                     return;
                 }
@@ -1854,10 +1868,14 @@ fn debug_starves() -> bool {
 }
 
 /// Converts device samples into the interleaved f32 pipeline bus.
+///
+/// `mode` decides what happens to the device's channels: `audio/channels.rs` owns
+/// that decision, because the sound panel's passthrough needs exactly the same one.
 fn convert_input<T>(
     data: &[T],
     device_channels: usize,
     pipeline_channels: usize,
+    mode: InputChannelMode,
     out: &mut Vec<f32>,
 ) -> usize
 where
@@ -1867,13 +1885,17 @@ where
     let device_channels = device_channels.max(1);
     let frames = data.len() / device_channels;
     out.clear();
-    out.reserve(frames * pipeline_channels);
-    for f in 0..frames {
-        let base = f * device_channels;
-        for c in 0..pipeline_channels {
-            let src = c.min(device_channels - 1);
-            out.push(f32::from_sample(data[base + src]));
-        }
+    if frames == 0 || pipeline_channels == 0 {
+        return 0;
+    }
+    // `clear` + `resize` keeps the allocation: the callback reuses `out` forever,
+    // so the steady state never allocates.
+    out.resize(frames * pipeline_channels, 0.0);
+    for frame in 0..frames {
+        let base = frame * device_channels;
+        let source = &data[base..base + device_channels];
+        let bus = &mut out[frame * pipeline_channels..(frame + 1) * pipeline_channels];
+        fold_frame(source, mode, bus);
     }
     frames
 }
@@ -2146,9 +2168,88 @@ mod tests {
     fn convert_input_duplicates_mono_into_a_stereo_bus() {
         let data = vec![0.25f32, 0.75, -0.5];
         let mut out = Vec::new();
-        let frames = convert_input(&data, 1, 2, &mut out);
+        let frames = convert_input(&data, 1, 2, InputChannelMode::Stereo, &mut out);
         assert_eq!(frames, 3);
         assert_eq!(out, vec![0.25, 0.25, 0.75, 0.75, -0.5, -0.5]);
+    }
+
+    #[test]
+    fn mono_modes_centre_a_single_live_channel() {
+        // An interface streaming input 1 into the left channel only: the right
+        // channel is silent, which is exactly the "only in my left ear" case.
+        let data = vec![0.5f32, 0.0, -0.25, 0.0];
+        let mut out = Vec::new();
+
+        let frames = convert_input(&data, 2, 2, InputChannelMode::Left, &mut out);
+        assert_eq!(frames, 2);
+        assert_eq!(out, vec![0.5, 0.5, -0.25, -0.25]);
+
+        // The same microphone wired to input 2.
+        let data = vec![0.0f32, 0.5, 0.0, -0.25];
+        convert_input(&data, 2, 2, InputChannelMode::Right, &mut out);
+        assert_eq!(out, vec![0.5, 0.5, -0.25, -0.25]);
+
+        // Two inputs of one interface (a stereo pair) averaged into a mono voice.
+        let data = vec![1.0f32, 0.0, 0.0, 0.5];
+        convert_input(&data, 2, 2, InputChannelMode::Mix, &mut out);
+        assert_eq!(out, vec![0.5, 0.5, 0.25, 0.25]);
+    }
+
+    #[test]
+    fn mono_modes_keep_a_single_channel_device_intact() {
+        // A real mono endpoint: "right" has nothing to pick, and the mix is the
+        // only channel rather than silence.
+        let data = vec![0.5f32, -0.25];
+        let mut out = Vec::new();
+
+        convert_input(&data, 1, 2, InputChannelMode::Right, &mut out);
+        assert_eq!(out, vec![0.5, 0.5, -0.25, -0.25]);
+
+        convert_input(&data, 1, 2, InputChannelMode::Mix, &mut out);
+        assert_eq!(out, vec![0.5, 0.5, -0.25, -0.25]);
+    }
+
+    #[test]
+    fn stereo_mode_keeps_the_channels_apart() {
+        let data = vec![0.5f32, -0.5, 0.25, -0.25];
+        let mut out = Vec::new();
+        convert_input(&data, 2, 2, InputChannelMode::Stereo, &mut out);
+        assert_eq!(out, vec![0.5, -0.5, 0.25, -0.25]);
+    }
+
+    #[test]
+    fn a_mono_bus_gets_the_mixed_value() {
+        // Destinations can be mono; a mono mode must still fold down to one
+        // channel instead of writing past the bus.
+        let data = vec![1.0f32, 0.0];
+        let mut out = Vec::new();
+        convert_input(&data, 2, 1, InputChannelMode::Mix, &mut out);
+        assert_eq!(out, vec![0.5]);
+    }
+
+    #[test]
+    fn channel_mode_parsing_survives_unknown_values() {
+        assert_eq!(InputChannelMode::parse("left"), InputChannelMode::Left);
+        assert_eq!(
+            InputChannelMode::parse(" Mono-Right "),
+            InputChannelMode::Right
+        );
+        assert_eq!(InputChannelMode::parse("mix"), InputChannelMode::Mix);
+        assert_eq!(InputChannelMode::parse("mono"), InputChannelMode::Mix);
+        // An older or hand-edited preference must never break `start()`.
+        assert_eq!(InputChannelMode::parse(""), InputChannelMode::Stereo);
+        assert_eq!(
+            InputChannelMode::parse("quadraphonic"),
+            InputChannelMode::Stereo
+        );
+        for mode in [
+            InputChannelMode::Stereo,
+            InputChannelMode::Left,
+            InputChannelMode::Right,
+            InputChannelMode::Mix,
+        ] {
+            assert_eq!(InputChannelMode::parse(mode.as_str()), mode);
+        }
     }
 
     #[test]

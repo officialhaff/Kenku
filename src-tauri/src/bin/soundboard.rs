@@ -243,6 +243,13 @@ fn set_mic(state: State<'_, Soundboard>, device: String) -> Result<(), String> {
     state.set_mic(device)
 }
 
+/// Which of the microphone's channels feed the cable (`stereo` / `left` / `right` /
+/// `mix`). Re-opens the capture, so the panel says it is opening the microphone.
+#[tauri::command]
+fn set_mic_channels(state: State<'_, Soundboard>, value: String) -> Result<(), String> {
+    state.set_mic_channels(&value)
+}
+
 #[tauri::command]
 fn set_mic_gain(state: State<'_, Soundboard>, value: f32) {
     state.set_mic_gain(value)
@@ -399,6 +406,7 @@ fn main() {
             set_monitor_gain,
             set_passthrough,
             set_mic,
+            set_mic_channels,
             set_mic_gain,
             stop_all,
             play_track,

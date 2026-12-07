@@ -1,4 +1,5 @@
 pub mod capture;
+pub mod channels;
 pub mod device;
 pub mod dsp;
 pub mod effects;
@@ -15,6 +16,9 @@ use std::collections::HashSet;
 use tauri::{Manager, State};
 
 use device::DeviceList;
+/// The mono/stereo mapping of the microphone, shared with the sound panel
+/// (`audio/channels.rs`), so both windows mean the same thing by it.
+pub use channels::InputChannelMode;
 pub use engine::{AudioEngine, AudioStats};
 
 /// Returns the available input (microphone) and output (monitor) devices.
@@ -28,6 +32,12 @@ pub fn list_devices() -> DeviceList {
 /// `monitorDevice` is the local monitoring device (headphones/speakers) and
 /// `outputDevice` an extra destination such as a virtual cable; either may be
 /// omitted, but not both.
+///
+/// `inputChannels` folds the microphone's device channels into the bus: `stereo`
+/// (default), `left`, `right` or `mix`. A single microphone on a stereo endpoint -
+/// input 1 of an audio interface, a webcam, most USB microphones - is only on the
+/// left channel, and picking `left` is what puts it in the centre of what Discord
+/// or OBS records.
 #[tauri::command]
 pub fn start(
     state: State<'_, AudioEngine>,
@@ -35,12 +45,18 @@ pub fn start(
     monitor_device: Option<String>,
     output_device: Option<String>,
     buffer_size: u32,
+    input_channels: Option<String>,
 ) -> Result<(), String> {
+    let input_channels = input_channels
+        .as_deref()
+        .map(InputChannelMode::parse)
+        .unwrap_or_default();
     state.start(
         &input_device,
         monitor_device.as_deref(),
         output_device.as_deref(),
         buffer_size,
+        input_channels,
     )
 }
 

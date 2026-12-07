@@ -144,7 +144,8 @@ whole reason it is a separate process.
   `%LOCALAPPDATA%\kenku\routing.json`, and the panel reads it on startup and
   whenever it is shown. Volume, library and device overrides belong to the panel.
 * **Its own settings survive a restart.** The three levels (sounds on the cable,
-  headphones, microphone), the monitor device, the passthrough switch and the last
+  headphones, microphone), the monitor device, the passthrough switch, the
+  microphone's channel mapping and the last
   folder live in `%LOCALAPPDATA%\kenku\soundboard.json` - written on every change,
   read at startup. `routing.json` stays the DSP window's file; the panel never
   writes it.
@@ -205,7 +206,12 @@ whole reason it is a separate process.
   spliced out with a short fade, and the mute/drop counts are shown next to the
   switch (a healthy session shows a handful of mutes while priming and then
   stops counting). Turn the DSP pipeline off while it is on - two voices in the
-  cable arrive out of sync.
+  cable arrive out of sync. Like the DSP window, the panel offers an **Input
+  channels** picker next to its microphone (`stereo` / `left` / `right` / `mix`,
+  saved in `soundboard.json` as `mic_channels` and applied in the capture callback
+  through the same `audio/channels.rs` the voice changer uses), because a single
+  microphone on an audio interface arrives on one channel of a stereo endpoint and
+  the raw mapping would put the voice on one side of the cable.
 * **Measured latency, not a promise:** "Measure latency" writes a 6 ms tone and
   listens for it on the cable's recording side, then reports the median of 7
   tries. On the machine this was developed on (VB-CABLE, 48 kHz, 10 ms device
@@ -310,6 +316,8 @@ window shows.
 | Path | Contents |
 | --- | --- |
 | `src-tauri/src/audio/engine.rs` | stream setup, worker thread, jitter buffer, drift correction |
+| `src-tauri/src/audio/device.rs` | the device list: name, channel count, mix format, adapter, connection - and the virtual-cable heuristic |
+| `src-tauri/src/audio/channels.rs` | the mono/stereo mapping of the microphone (`stereo`/`left`/`right`/`mix`), shared with the panel through `#[path]` |
 | `src-tauri/src/audio/effects.rs` | the built-in effects (pitch, noise reduction, tone, gate, limiter, ring mod, echo, reverb), all 1:1 per channel |
 | `src-tauri/src/audio/dsp.rs` | the built-in effect chain: slots, parameters, presets, the UI status |
 | `src-tauri/src/audio/host.rs` | out-of-process VST host manager (spawn, commands, status) |
@@ -330,6 +338,7 @@ window shows.
 | `src-tauri/src/window_hook.rs` | Win32 window-procedure hook that turns a minimize into a fade-out (both windows) |
 | `src-tauri/src/titlebar.rs` | the window's own title bar: the three buttons, dragging, the Snap Layouts flyout (`src/titlebar.js` builds the bar) |
 | `src/` | vanilla HTML/CSS/JS UI (`index.html` = DSP, `soundboard.html` = panel) |
+| `scripts/audio-endpoints.ps1` | prints every WASAPI endpoint Windows knows - enabled, disabled, unplugged - with its channel layout |
 | `app-icon.svg` | the square source `npm run tauri icon app-icon.svg` turns into the whole `src-tauri/icons` set |
 
 ## The window
@@ -367,6 +376,20 @@ window shows.
   behind the thumb in the accent colour (`--slider`, itself a picker in the gear
   popup), the same look the effect knobs use - `sliders.js` paints the percentage
   into a custom property, because CSS cannot read a range input's value.
+* The device pickers say more than the endpoint name: every entry carries its
+  channel count (`· 2 ch`, from the WASAPI mix format) and, on hover, the sample
+  rate, the sample format, the adapter (`Audient iD14`, `VB-Audio Virtual Cable`)
+  and the connection (`USB`, `Built-In`, `Virtual`). That is what `list_devices`
+  returns since `cpal` 0.18 can describe a device, and it is what makes an
+  interface distinguishable from a webcam. A microphone that arrives on a single
+  channel of a stereo endpoint - input 1 of an interface, which Windows exposes as
+  a `FL+FR` pair with the right half silent - would be heard on one side only, so
+  a multi-channel input gets an **Input channels** picker (`stereo` / `left` /
+  `right` / `mix`); the choice travels to `start` as `inputChannels` and is applied
+  in `convert_input` (`audio/engine.rs`). `scripts/audio-endpoints.ps1` prints
+  every endpoint Windows has ever seen - disabled and unplugged ones included, with
+  their channel layouts - which is the fastest way to see what the driver really
+  exposes.
 * **DSP effects** - a rack of built-in effects with one master switch, which is
   **off by default**. Switching it on reveals the slots; an empty slot opens a
   picker of square tiles (one per compiled-in effect), an occupied one opens the

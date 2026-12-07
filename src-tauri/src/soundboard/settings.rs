@@ -58,6 +58,11 @@ pub struct Settings {
     /// Passthrough microphone (empty = system default) and its level.
     pub mic: String,
     pub mic_gain: f32,
+    /// Which of that microphone's channels feed the cable: `stereo` (the raw
+    /// mapping), `left`, `right` or `mix`. Stored as text so an unknown value from
+    /// an older or hand-edited file cannot fail the parse - `InputChannelMode::parse`
+    /// falls back to `stereo`.
+    pub mic_channels: String,
     pub passthrough: bool,
     /// Last folder the user scanned, so the path field comes back filled.
     pub folder: String,
@@ -80,6 +85,7 @@ impl Default for Settings {
             monitor_gain: 0.5,
             mic: String::new(),
             mic_gain: 1.0,
+            mic_channels: "stereo".to_string(),
             passthrough: false,
             folder: String::new(),
             sounds: Vec::new(),
@@ -132,6 +138,7 @@ mod tests {
         let parsed: Settings = serde_json::from_str(r#"{"master": 0.8}"#).expect("parse");
         assert_eq!(parsed.master, 0.8);
         assert_eq!(parsed.monitor_gain, Settings::default().monitor_gain);
+        assert_eq!(parsed.mic_channels, "stereo", "a new field defaults to stereo");
         assert!(!parsed.passthrough);
     }
 
@@ -143,6 +150,7 @@ mod tests {
             monitor_gain: 0.25,
             mic: "Микрофон".to_string(),
             mic_gain: 0.75,
+            mic_channels: "left".to_string(),
             passthrough: true,
             folder: r"C:\sounds".to_string(),
             sounds: vec![
@@ -158,6 +166,7 @@ mod tests {
         assert_eq!(back.master, 1.5);
         assert_eq!(back.monitor_gain, 0.25);
         assert_eq!(back.monitor, "Динамики");
+        assert_eq!(back.mic_channels, "left");
         assert!(back.passthrough);
         assert_eq!(back.sounds.len(), 2, "the library is part of the settings");
         assert_eq!(back.sounds[0].path(), r"C:\sounds\airhorn.mp3");

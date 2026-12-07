@@ -53,6 +53,8 @@ const hotkeySaveBtn = document.querySelector("#hotkey-save");
 const hotkeyClearBtn = document.querySelector("#hotkey-clear");
 const hotkeyCloseBtn = document.querySelector("#hotkey-close");
 const micSelect = document.querySelector("#mic-device");
+const micChannelsField = document.querySelector("#mic-channels-field");
+const micChannels = document.querySelector("#mic-channels");
 const micGain = document.querySelector("#mic-gain");
 const passthroughEnabled = document.querySelector("#passthrough-enabled");
 const passthroughValue = document.querySelector("#passthrough-value");
@@ -67,6 +69,10 @@ const MIC_HINT_IDLE =
 
 /// The last scan. Ids are indices into this list - that is what `play` takes.
 let sounds = [];
+/// Inputs from the last enumeration. The microphone picker has a "system default"
+/// entry that has no numbers of its own, so the channel picker resolves the device
+/// the panel would really open through this list.
+let inputDevices = [];
 /// Coalesces slider drags into one IPC call.
 let masterTimer = 0;
 let micTimer = 0;
@@ -80,10 +86,28 @@ let markedId = null;
 /// Sound the hotkey popup is editing, and the combination being captured.
 let hotkeyTarget = null;
 let pendingHotkey = null;
+/// Channel mapping that was just sent to the backend. While the capture re-opens,
+/// the status poll must not pull the picker back to the value it still reports.
+let micChannelsPending = null;
 
 function setStatus(kind, text) {
   statusDot.className = "status-dot" + (kind ? ` ${kind}` : "");
   statusText.textContent = text;
+}
+
+// Everything the engine knows about one endpoint, as the tooltip of its entry. The
+// picker shows the name and the channel count; the rest is one hover away, which
+// keeps the list readable while still answering "what is this thing".
+function deviceDetails(device) {
+  const parts = [];
+  if (device.channels > 0) {
+    const rate = device.sample_rate ? `${device.sample_rate / 1000} kHz ` : "";
+    parts.push(`${device.channels} ch @ ${rate}${device.sample_format}`.trim());
+  }
+  for (const value of [device.driver, device.interface, device.device_type, device.id]) {
+    if (value) parts.push(value);
+  }
+  return parts.join(" · ");
 }
 
 // Fill a device select, keeping the current choice when it is still there.
@@ -99,10 +123,14 @@ function renderSelect(select, devices, emptyLabel) {
   for (const device of devices) {
     const option = document.createElement("option");
     option.value = device.name;
+    // The channel count is what explains the mono/stereo picker under the list, so
+    // it goes into the label itself.
     option.textContent =
       device.name +
       (device.is_default ? " (default)" : "") +
-      (device.is_virtual ? " · virtual" : "");
+      (device.is_virtual ? " · virtual" : "") +
+      (device.channels > 0 ? ` · ${device.channels} ch` : "");
+    option.title = deviceDetails(device);
     select.appendChild(option);
   }
   if ([...select.options].some((option) => option.value === previous)) {
@@ -275,10 +303,13 @@ async function loadDevices() {
     renderSelect(monitorSelect, monitors, "— none —");
 
     // Passthrough microphone: every input, plus "system default".
+    inputDevices = list.inputs;
     renderSelect(micSelect, list.inputs, "— system default —");
     if (routing.input && list.inputs.some((device) => device.name === routing.input)) {
       micSelect.value = routing.input;
     }
+    // The channel picker depends on the microphone that is selected now.
+    syncMicChannels();
   } catch (err) {
     setStatus("error", `Devices: ${err}`);
   }
@@ -650,8 +681,36 @@ monitorGain.addEventListener("input", () => {
 // microphone does, which keeps the audio callback free of locks. The checkbox
 // therefore waits for the answer instead of flipping optimistically.
 
+/// Shows the mono/stereo picker only for a microphone with more than one channel and
+/// keeps it in step with what the capture really uses (`status.mic_channels`).
+///
+/// The mapping belongs to the device - input 1 of an interface arrives on the left
+/// channel of a stereo endpoint, so the raw mapping would put the voice on one side
+/// of the cable - which is why it sits next to the microphone picker.
+function syncMicChannels(status) {
+  // "System default" has no numbers of its own; the device the panel would really
+  // open does, so both paths are resolved through the enumerated list.
+  const name = micSelect.value;
+  const device = name
+    ? inputDevices.find((entry) => entry.name === name)
+    : inputDevices.find((entry) => entry.is_default);
+  const channels = device?.channels ?? 0;
+  const isMultiChannel = channels > 1;
+  micChannelsField.hidden = !isMultiChannel;
+  micChannels.disabled = !isMultiChannel;
+  // A pending change is already on its way; the poll would only fight it.
+  if (!isMultiChannel || micChannelsPending !== null) return;
+  const saved = status?.mic_channels;
+  if (saved && micChannels.value !== saved) {
+    if ([...micChannels.options].some((option) => option.value === saved)) {
+      micChannels.value = saved;
+    }
+  }
+}
+
 /// Mirrors the passthrough state: off, live (with the stream numbers), or an error.
 function renderMic(status) {
+  syncMicChannels(status);
   passthroughEnabled.checked = status.passthrough;
   passthroughValue.textContent = status.passthrough ? "on" : "off";
   passthroughValue.classList.toggle("off", !status.passthrough);
@@ -700,6 +759,22 @@ micSelect.addEventListener("change", async () => {
   } catch (err) {
     setStatus("error", `Microphone: ${err}`);
   }
+  // The channel picker belongs to the microphone that is selected now.
+  syncMicChannels();
+  await refreshStatus();
+});
+
+micChannels.addEventListener("change", async () => {
+  micChannelsPending = micChannels.value;
+  setStatus("", "re-opening the microphone…");
+  try {
+    await invoke("set_mic_channels", { value: micChannels.value });
+  } catch (err) {
+    setStatus("error", `Input channels: ${err}`);
+  }
+  micChannelsPending = null;
+  // A failed re-open may have kept the old mapping: the poll shows which one the
+  // capture really uses, so the picker can never lie about it.
   await refreshStatus();
 });
 

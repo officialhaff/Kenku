@@ -19,7 +19,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::Duration;
 
-use kenku_lib::audio::{list_devices, AudioEngine};
+use kenku_lib::audio::{list_devices, AudioEngine, InputChannelMode};
 
 /// These tests open the *same* physical endpoints, so they must not run
 /// concurrently: two engines on one WASAPI device in shared mode starve each
@@ -82,7 +82,7 @@ fn two_destinations_run_without_drops() {
 
     let engine = AudioEngine::new();
     engine
-        .start(&fx.input, Some(&fx.monitor), Some(&fx.cable), 256)
+        .start(&fx.input, Some(&fx.monitor), Some(&fx.cable), 256, InputChannelMode::Stereo)
         .expect("start with two destinations");
 
     // Warm-up: the host process, its threads and the device streams need a few
@@ -164,7 +164,7 @@ fn virtual_output_works_without_a_monitor() {
 
     let engine = AudioEngine::new();
     engine
-        .start(&fx.input, None, Some(&fx.cable), 256)
+        .start(&fx.input, None, Some(&fx.cable), 256, InputChannelMode::Stereo)
         .expect("start with only a virtual output");
     sleep(Duration::from_millis(800));
     let stats = engine.audio_stats();
@@ -185,7 +185,7 @@ fn the_same_device_twice_is_opened_once() {
 
     let engine = AudioEngine::new();
     engine
-        .start(&fx.input, Some(&fx.monitor), Some(&fx.monitor), 256)
+        .start(&fx.input, Some(&fx.monitor), Some(&fx.monitor), 256, InputChannelMode::Stereo)
         .expect("start with a duplicated destination");
     sleep(Duration::from_millis(600));
     let stats = engine.audio_stats();
@@ -217,7 +217,7 @@ fn muting_the_monitor_keeps_the_virtual_output_alive() {
 
     let engine = AudioEngine::new();
     engine
-        .start(&fx.input, Some(&fx.monitor), Some(&fx.cable), 256)
+        .start(&fx.input, Some(&fx.monitor), Some(&fx.cable), 256, InputChannelMode::Stereo)
         .expect("start with a monitor and a cable");
     sleep(Duration::from_millis(800));
 
@@ -268,7 +268,7 @@ fn starting_without_any_destination_is_rejected() {
     };
     let engine = AudioEngine::new();
     let err = engine
-        .start(&fx.input, None, None, 256)
+        .start(&fx.input, None, None, 256, InputChannelMode::Stereo)
         .expect_err("starting without a destination must fail");
     assert!(err.contains("destination"), "unexpected error: {err}");
 }
@@ -303,7 +303,7 @@ fn microphone_preview_meters_the_input_without_the_pipeline() {
     // The pipeline owns the microphone while it runs: `start` closes the
     // preview first, and the bar keeps working from the capture level.
     engine
-        .start(&fx.input, Some(&fx.monitor), None, 256)
+        .start(&fx.input, Some(&fx.monitor), None, 256, InputChannelMode::Stereo)
         .expect("start with a monitor");
     sleep(Duration::from_millis(500));
     assert!(

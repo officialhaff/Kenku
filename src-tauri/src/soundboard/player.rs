@@ -31,6 +31,7 @@ use cpal::{
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use super::channels::{self, InputChannelMode};
 use super::rt;
 
 /// Ids the mixer accepts. The panel assigns one id per file; a folder with more
@@ -613,6 +614,10 @@ struct Endpoint {
 pub struct MicConfig {
     /// Capture device name; empty means the system default microphone.
     pub device: String,
+    /// Which of that device's channels feed the cable. A mono microphone behind a
+    /// stereo endpoint (input 1 of an interface) is only on the left channel, so
+    /// `Stereo` would put the voice on one side of the cable.
+    pub channels: InputChannelMode,
 }
 
 /// The whole player: the cable stream, an optional local monitor stream, the
@@ -683,7 +688,7 @@ impl Player {
                     mic_producers.push(monitor_tx);
                     monitor_feed = Some(monitor_rx);
                 }
-                match build_mic(&host, &config.device, mic_producers) {
+                match build_mic(&host, &config.device, mic_producers, config.channels) {
                     Ok((stream, info)) => {
                         mic_stream = Some(stream);
                         mic_info = Some(info);
@@ -1009,6 +1014,9 @@ fn pick_input(host: &cpal::Host, name: &str) -> Result<cpal::Device, String> {
 /// Opens the passthrough capture: interleaved stereo f32 pushed into every output
 /// stream's ring.
 ///
+/// `mode` folds the device's channels into those two (`audio/channels.rs` owns the
+/// decision - the DSP window uses the same function).
+///
 /// The capture is opened at the microphone's own rate; the rate conversion is the
 /// cable device's problem (WASAPI shared mode resamples on the render side), which
 /// is fine because the voice is a narrowband signal and the resampler is the
@@ -1017,6 +1025,7 @@ fn build_mic(
     host: &cpal::Host,
     name: &str,
     producers: Vec<Producer<f32>>,
+    mode: InputChannelMode,
 ) -> Result<(cpal::Stream, StreamInfo), String> {
     let device = pick_input(host, name)?;
     let supported = device
@@ -1028,7 +1037,14 @@ fn build_mic(
         SupportedBufferSize::Range { min, .. } => *min,
         SupportedBufferSize::Unknown => 0,
     };
-    let stream = mic_stream_for(&device, &config, supported.sample_format(), channels, producers)?;
+    let stream = mic_stream_for(
+        &device,
+        &config,
+        supported.sample_format(),
+        channels,
+        producers,
+        mode,
+    )?;
     stream
         .play()
         .map_err(|err| format!("failed to start capture: {err}"))?;
@@ -1054,10 +1070,11 @@ fn mic_stream_for(
     format: SampleFormat,
     device_channels: usize,
     producers: Vec<Producer<f32>>,
+    mode: InputChannelMode,
 ) -> Result<cpal::Stream, String> {
     macro_rules! arm {
         ($sample:ty) => {
-            mic_stream::<$sample>(device, config, device_channels, producers)
+            mic_stream::<$sample>(device, config, device_channels, producers, mode)
         };
     }
     let opened = match format {
@@ -1076,7 +1093,12 @@ fn mic_stream_for(
     opened.map_err(|err| err.to_string())
 }
 
-/// The capture callback: convert to stereo f32 and push into every ring.
+/// The capture callback: fold the device's channels into stereo f32 and push the
+/// result into every ring.
+///
+/// The folding is `audio/channels.rs`'s `fold_frame`, the very function the DSP
+/// window's capture uses - one definition of "mono microphone on a stereo endpoint",
+/// so the two windows can never disagree.
 ///
 /// A full ring means the render side stalled; dropping the block is the only thing
 /// a callback may do, and the mixers' drift correction catches up on its own.
@@ -1085,6 +1107,7 @@ fn mic_stream<T>(
     config: &cpal::StreamConfig,
     device_channels: usize,
     mut producers: Vec<Producer<f32>>,
+    mode: InputChannelMode,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     T: SizedSample + 'static,
@@ -1092,7 +1115,7 @@ where
 {
     let mut scratch: Vec<f32> = Vec::with_capacity(16_384);
     let mut boosted = false;
-    let channels = device_channels.max(1);
+    let device_ch = device_channels.max(1);
     device.build_input_stream::<T, _, _>(
         config.clone(),
         move |data: &[T], _info: &cpal::InputCallbackInfo| {
@@ -1100,7 +1123,7 @@ where
                 boosted = true;
                 rt::enter_pro_audio();
             }
-            let frames = data.len() / channels;
+            let frames = data.len() / device_ch;
             if frames == 0 {
                 return;
             }
@@ -1108,18 +1131,13 @@ where
             if scratch.len() < needed {
                 scratch.resize(needed, 0.0);
             }
-            if channels == 1 {
-                for frame in 0..frames {
-                    let sample = f32::from_sample(data[frame]);
-                    scratch[frame * 2] = sample;
-                    scratch[frame * 2 + 1] = sample;
-                }
-            } else {
-                for frame in 0..frames {
-                    let base = frame * channels;
-                    scratch[frame * 2] = f32::from_sample(data[base]);
-                    scratch[frame * 2 + 1] = f32::from_sample(data[base + 1]);
-                }
+            for frame in 0..frames {
+                let base = frame * device_ch;
+                channels::fold_frame(
+                    &data[base..base + device_ch],
+                    mode,
+                    &mut scratch[frame * 2..frame * 2 + 2],
+                );
             }
             for producer in producers.iter_mut() {
                 let _ = producer.push_partial_slice(&scratch[..needed]);
@@ -1591,6 +1609,9 @@ mod tests {
 
         let config = MicConfig {
             device: mic.clone(),
+            // The mapping itself is covered by the unit tests in `audio/channels.rs`;
+            // this test is about the stream actually opening and staying fed.
+            channels: InputChannelMode::Stereo,
         };
         let player = Player::open(&cable, "", Some(&config)).unwrap_or_else(|err| {
             panic!("could not open '{cable}': {err}");

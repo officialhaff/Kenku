@@ -12,6 +12,8 @@ const inputSelect = document.querySelector("#input-device");
 const monitorSelect = document.querySelector("#monitor-device");
 const cableSelect = document.querySelector("#cable-device");
 const cableHint = document.querySelector("#cable-hint");
+const inputChannelsField = document.querySelector("#input-channels-field");
+const inputChannelsSelect = document.querySelector("#input-channels");
 const startBtn = document.querySelector("#start-btn");
 const stopBtn = document.querySelector("#stop-btn");
 const refreshBtn = document.querySelector("#refresh-btn");
@@ -98,9 +100,27 @@ function setRunning(value) {
   inputSelect.disabled = value;
   monitorSelect.disabled = value;
   cableSelect.disabled = value;
+  // The channel picker is only live for a multi-channel input (and only while
+  // the pipeline is stopped, because a start rebuilds the capture stream).
+  syncChannelChoices();
   // The mic test bar follows the transport: its own preview capture must let go
   // of the microphone once the pipeline opens it.
   syncMicPreview();
+}
+
+// Everything the engine knows about one endpoint, as the tooltip of its entry.
+// The picker only shows the name and the channel count; the rest is one hover
+// away, which keeps the list readable while still answering "what is this thing".
+function deviceDetails(device) {
+  const parts = [];
+  if (device.channels > 0) {
+    const rate = device.sample_rate ? `${device.sample_rate / 1000} kHz ` : "";
+    parts.push(`${device.channels} ch @ ${rate}${device.sample_format}`.trim());
+  }
+  for (const value of [device.driver, device.interface, device.device_type, device.id]) {
+    if (value) parts.push(value);
+  }
+  return parts.join(" · ");
 }
 
 // Fill a device select. `emptyLabel` adds a "nothing selected" entry.
@@ -116,14 +136,42 @@ function renderSelect(select, devices, emptyLabel) {
   for (const device of devices) {
     const option = document.createElement("option");
     option.value = device.name;
+    // The channel count is the number that explains most "why does it sound like
+    // this" questions (a mono microphone behind a 2-channel endpoint), so it goes
+    // into the label itself.
     option.textContent =
       device.name +
       (device.is_default ? " (default)" : "") +
-      (device.is_virtual ? " · virtual" : "");
+      (device.is_virtual ? " · virtual" : "") +
+      (device.channels > 0 ? ` · ${device.channels} ch` : "");
+    option.title = deviceDetails(device);
+    option.dataset.channels = String(device.channels ?? 0);
     select.appendChild(option);
   }
   if ([...select.options].some((option) => option.value === previous)) {
     select.value = previous;
+  }
+}
+
+// Shows the mono/stereo picker only for an input with more than one channel and
+// restores the saved choice for it.
+//
+// The picker belongs to the *device* - input 1 of an interface arrives on the left
+// channel of a stereo endpoint, so its voice would only be heard on the left side.
+// Like every other device choice it is locked while the pipeline runs, because a
+// start rebuilds the capture stream.
+function syncChannelChoices() {
+  const channels = Number(inputSelect.selectedOptions[0]?.dataset.channels ?? 0);
+  const isMultiChannel = channels > 1;
+  inputChannelsField.hidden = !isMultiChannel;
+  inputChannelsSelect.disabled = running || !isMultiChannel;
+  if (!isMultiChannel) {
+    // Nothing to fold: a mono endpoint keeps its only channel either way.
+    return;
+  }
+  const wanted = loadPrefs().channels;
+  if (wanted && [...inputChannelsSelect.options].some((o) => o.value === wanted)) {
+    inputChannelsSelect.value = wanted;
   }
 }
 
@@ -144,6 +192,7 @@ function savePrefs() {
       PREFS_KEY,
       JSON.stringify({
         input: inputSelect.value,
+        channels: inputChannelsSelect.value,
         monitor: monitorSelect.value,
         cable: cableSelect.value,
         monitorOn: monitorEnabled.checked,
@@ -264,6 +313,8 @@ async function refreshDevices() {
     if (prefs.input && list.inputs.some((d) => d.name === prefs.input)) {
       inputSelect.value = prefs.input;
     }
+    // The mono/stereo picker depends on the selected device's channel count.
+    syncChannelChoices();
 
     // Real hardware only for local monitoring.
     const monitorDevices = list.outputs.filter((d) => !d.is_virtual);
@@ -310,6 +361,7 @@ async function start() {
       monitorDevice: monitorSelect.value || null,
       outputDevice: cableSelect.value || null,
       bufferSize: Number(bufferSizeSelect.value),
+      inputChannels: inputChannelsSelect.value,
     });
     setRunning(true);
     setStatus("running", "running");
@@ -1088,9 +1140,12 @@ stopBtn.addEventListener("click", stop);
 refreshBtn.addEventListener("click", refreshDevices);
 inputSelect.addEventListener("change", () => {
   savePrefs();
+  // The channel picker follows the device (channel count, saved choice).
+  syncChannelChoices();
   // The mic test bar follows the newly selected device immediately.
   syncMicPreview();
 });
+inputChannelsSelect.addEventListener("change", savePrefs);
 micTestEnabledEl.addEventListener("change", applyMicTest);
 monitorSelect.addEventListener("change", () => applyMonitor(true));
 cableSelect.addEventListener("change", savePrefs);
