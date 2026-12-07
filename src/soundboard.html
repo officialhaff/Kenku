@@ -15,8 +15,12 @@
   <body>
     <header class="topbar">
       <div class="brand">
-        <span class="brand-name">KEN<span class="accent">KU</span></span>
-        <span class="brand-sub">soundboard</span>
+        <!-- Same mark as the DSP window: one file, painted with `--brand`. -->
+        <span class="brand-logo" role="img" aria-label="Kenku logo"></span>
+        <span class="brand-text">
+          <span class="brand-name">KEN<span class="accent">KU</span></span>
+          <span class="brand-sub">soundboard</span>
+        </span>
       </div>
 
       <!-- Same two tabs as the DSP window, with the roles swapped. -->
@@ -241,6 +245,13 @@
           Press the combination you want. Letters and digits need Ctrl, Alt or Shift;
           F-keys and the numpad work on their own. Escape closes this window.
         </p>
+
+        <!-- `Win+Z` never arrives here: Windows has it registered for Snap Layouts
+             before the app can see it (a `RegisterHotKey` for it is refused with 1409,
+             "already registered"), so the press opens the flyout and the box stays
+             empty. This note is the only place that can say so. Filled from
+             `hotkey-input.js` (`reservedReason`). -->
+        <p class="field-hint warn" id="hotkey-reserved"></p>
 
         <div
           id="hotkey-capture"

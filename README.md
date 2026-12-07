@@ -167,7 +167,9 @@ whole reason it is a separate process.
   key down does not repeat it (`MOD_NOREPEAT`). Letters and digits need
   `Ctrl`/`Alt`/`Shift`/`Win` - a global bare `1` or `Q` would stop working in every
   other application - while bare `F1`-`F24` and numpad keys are allowed; `Escape`
-  is reserved because it stops playback. One combination belongs to one sound:
+  is reserved because it stops playback, and `Win+Z` is reserved because the window
+  title bar uses it for the Windows 11 Snap Layouts flyout (`src/titlebar.rs`).
+  One combination belongs to one sound:
   binding it to another tile takes it over, and a combination another program
   already owns (Discord and Steam love `Ctrl+Shift+…`) is reported in the status
   line instead of pretending to work. The combinations live in the same
@@ -251,12 +253,12 @@ them.
   text, accent, logo, sound tiles and the volume sliders. Each theme colours the
   header itself (white on `light`, black on `True Dark`, its own surface on the other
   two, translucent so it still reads as glass over a wallpaper); before that it was a
-  fixed dark grey that ignored the theme entirely. **True Dark** is the default for a
-  fresh install and the one theme that is not a palette: it spends exactly two colours
-  - black surfaces and white text, white accent, white meters - and gets its depth from
-  thin translucent white lines instead of a third colour, so the accent chips are
-  disabled while it is selected. Each picker writes one CSS custom property as an
-  inline style on `<html>`, which is why it wins over the theme and why the `×` next
+  fixed dark grey that ignored the theme entirely. **Dark** is the default for a fresh
+  install; **True Dark** is the one theme that is not a palette: it spends exactly two
+  colours - black surfaces and white text, white accent, white meters - and gets its
+  depth from thin translucent white lines instead of a third colour, so the accent
+  chips are disabled while it is selected. Each picker writes one CSS custom property as
+  an inline style on `<html>`, which is why it wins over the theme and why the `×` next
   to it is a real reset (it removes the override instead of guessing the theme's
   value).
   The token list exists twice on purpose - `COLOR_TOKENS` in `app_settings.rs` and
@@ -326,15 +328,37 @@ window shows.
 | `src-tauri/src/autostart.rs` | the Windows startup entry (`HKCU\...\Run`) behind the General tab and the tray tick |
 | `src-tauri/src/window_fade.rs` | the fade shared by both windows: hide after `window-hide`, restore with `window-show` |
 | `src-tauri/src/window_hook.rs` | Win32 window-procedure hook that turns a minimize into a fade-out (both windows) |
+| `src-tauri/src/titlebar.rs` | the window's own title bar: the three buttons, dragging, the Snap Layouts flyout (`src/titlebar.js` builds the bar) |
 | `src/` | vanilla HTML/CSS/JS UI (`index.html` = DSP, `soundboard.html` = panel) |
+| `app-icon.svg` | the square source `npm run tauri icon app-icon.svg` turns into the whole `src-tauri/icons` set |
 
 ## The window
 
-* The window opens **maximized** (`maximized: true` in `tauri.conf.json`): it
-  fills the work area of whatever monitor and resolution it is started on, and
-  the size in the config (1040x760, min 720x560) is what it falls back to when
-  the user restores it. Hiding it to the tray and bringing it back keeps it
-  maximized.
+* The window opens **maximized**, and without a white flash: both windows are created
+  **hidden and un-maximized** (`visible: false`, `maximized: false` in both configs),
+  because tao shows a window the moment it applies `maximized: true` - and that would
+  put it on screen before its page exists. `window_fade::show` maximizes on its first
+  call instead, so the window appears already maximized, and `backgroundColor`
+  (`#1a1b1e`) makes the WebView2 frames before the page dark instead of white (wry
+  sets it through `SetDefaultBackgroundColor`). That value is only the fallback: at
+  startup, before the window is shown, `app_settings::paint_window_background`
+  repaints it with the saved theme's `--bg` - or with the `--bg` the user picked in the
+  Appearance pane - and the same call runs on every settings change, so a light theme
+  never appears on a dark frame. The startup sequence is therefore: the panel process
+  comes up and shows itself, the DSP window stays hidden until the tray or the panel's
+  `DSP` tab asks for it - no window of the app is on screen while it is still white.
+  The size in the config (1040x760, min 720x560) is what it falls back to when the
+  user restores it.
+* The bar **is** the title bar: `decorations: false` in both configs, so the Windows
+  caption is gone and `.topbar` carries the `−` / `□` / `✕` buttons at its right
+  edge, dragging and a double click to maximize (`src/titlebar.js` draws them,
+  `src-tauri/src/titlebar.rs` does the work). Minimizing takes the same road the
+  native button did - `window_fade::hide`, i.e. the fade into the tray - and
+  `shadow: true` keeps the DWM shadow and the resize border, so the window still
+  resizes and snaps like a decorated one. Hovering `□` opens the Windows 11 Snap
+  Layouts flyout; the page has no native button to hang it on, so `titlebar.rs`
+  asks for it with `Win+Z`, which is exactly why the panel reserves that
+  combination for itself.
 * One sticky bar holds the transport (`Start` / `Stop`), the pipeline status and
   the device refresh, so the controls stay reachable while a card scrolls away.
 * **Audio routing** - microphone, monitor with the *Hear myself* switch (and, while

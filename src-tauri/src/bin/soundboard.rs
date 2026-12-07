@@ -41,6 +41,10 @@ mod soundboard;
 mod window_fade;
 #[path = "../window_hook.rs"]
 mod window_hook;
+// The window's own title bar (`src/titlebar.rs`): the same file `lib.rs` uses,
+// because both windows run the same bar.
+#[path = "../titlebar.rs"]
+mod titlebar;
 
 use tauri::{Manager, State};
 
@@ -342,10 +346,21 @@ fn main() {
                 for error in sync_hotkeys(handle) {
                     eprintln!("[soundboard] hotkey: {error}");
                 }
+                // A new theme repaints the window's own background as well.
+                app_settings::paint_window_background(handle);
             });
 
             // The DSP window fires this when its "Soundboard" tab is clicked.
             if let Some(window) = app.get_webview_window("main") {
+                // Paint the window with the saved theme's background *before* it is
+                // shown: the config's `backgroundColor` is the dark default, and the
+                // light theme must not appear on it for a frame.
+                app_settings::paint_window_background(app.handle());
+                // The window is created hidden (`visible: false`) and un-maximized;
+                // this is its first show, so it comes up maximized, and
+                // `backgroundColor` in the config paints the frames before the page
+                // with the app's own dark colour instead of the webview's white.
+                window_fade::show(&window);
                 // Same fade-in as the DSP window: the page is still transparent
                 // from the hide animation, and `window-show` brings it back.
                 let shown = window.clone();
@@ -391,6 +406,13 @@ fn main() {
             seek_track,
             stop_track,
             measure_latency,
+            // The window's own title bar (`src/titlebar.rs`).
+            titlebar::window_minimize,
+            titlebar::window_close,
+            titlebar::window_toggle_maximize,
+            titlebar::window_is_maximized,
+            titlebar::window_start_drag,
+            titlebar::window_snap_overlay,
             open_dsp,
         ])
         .on_window_event(|window, event| {

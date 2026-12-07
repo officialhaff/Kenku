@@ -42,6 +42,9 @@
   --shadow-2: 0 18px 48px rgba(0, 0, 0, 0.55);
 
   --topbar-h: 58px;
+  /* Left/right padding of the bar. The window buttons cancel it so they reach the
+     window edge; one variable keeps both in step. */
+  --topbar-pad-x: 20px;
   --ease: cubic-bezier(0.2, 0.6, 0.3, 1);
 
   /* Repaintable pieces. Components use these directly instead of literal colours,
@@ -427,7 +430,7 @@ html.is-window-hidden body {
      to the right by `.topbar-actions { margin-left: auto }`. */
   justify-content: flex-start;
   gap: 16px;
-  padding: 0 20px;
+  padding: 0 var(--topbar-pad-x);
   /* Per theme, and pickable: a header that ignores the theme is the one strip of the
      window that cannot follow it (it used to be a fixed dark grey, which looked
      broken in the light theme). */
@@ -437,6 +440,16 @@ html.is-window-hidden body {
 }
 
 .brand {
+  display: flex;
+  /* The mark is the tallest item, so the row centres on the mark. The wordmark
+     and the subtitle keep their shared baseline inside `.brand-text`; aligning
+     them straight here left the pair pinned to the top of the 26px line. */
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.brand-text {
   display: flex;
   align-items: baseline;
   gap: 10px;
@@ -465,12 +478,93 @@ html.is-window-hidden body {
   text-overflow: ellipsis;
 }
 
+/* The mark, in the header and in the About card. Both are the same SVG used as a
+   mask, painted with `--brand` - the token the Appearance pane calls "logo" - so
+   one file follows every theme and accent instead of one bitmap per theme.
+   `src/assets/logo.svg` is the shape; a 26px slot means it is sampled at 26 CSS
+   pixels and scaled by the display's DPI, which is why it is a vector. */
+.brand-logo,
+.about-logo {
+  display: block;
+  flex: none;
+  background: var(--brand);
+  -webkit-mask-image: url("assets/logo.svg");
+  mask-image: url("assets/logo.svg");
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
+/* `.brand` centres the wordmark/subtitle pair on the row; the mark itself has no
+   text baseline, so it is centred like any other box. */
+.brand-logo {
+  width: 26px;
+  height: 26px;
+}
+
 .topbar-actions {
   display: flex;
   align-items: center;
   gap: 10px;
   /* The transport stays on the right now that the tabs live next to the brand. */
   margin-left: auto;
+}
+
+/* --- Window buttons ------------------------------------------------------- */
+
+/* The bar *is* the title bar now (`decorations: false` in `tauri.conf.json`), so the
+   buttons sit at its right edge like the native ones: the negative margin cancels
+   the bar's own padding. 46px x `--topbar-h` is the size Windows uses at 100 %
+   scaling, and the close button turns into the usual red. */
+.window-controls {
+  display: flex;
+  align-self: stretch;
+  margin-left: 6px;
+  margin-right: calc(-1 * var(--topbar-pad-x));
+}
+
+.win-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: default;
+  transition:
+    background-color 0.1s var(--ease),
+    color 0.1s var(--ease);
+}
+
+/* 1px strokes on a 10x10 grid: the weight Windows draws at this size. */
+.win-btn svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+}
+
+.win-btn:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.win-btn.is-close:hover {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+/* Maximized: the two overlapping frames mean "restore". */
+.window-controls[data-maximized="true"] .win-glyph-max,
+.window-controls:not([data-maximized="true"]) .win-glyph-restore {
+  display: none;
 }
 
 /* --- Panel tabs (DSP / Soundboard) ---------------------------------------- */
@@ -2116,6 +2210,27 @@ body.slot-dragging * {
   border-radius: var(--radius);
 }
 
+/* Mark + wordmark + tagline: the logo is the same mask as the header's, only at
+   the card's scale (the slot is 56px, so it reads at any DPI). */
+.about-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.about-logo {
+  width: 56px;
+  height: 56px;
+}
+
+.about-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
 .about-name {
   font-size: 22px;
   font-weight: 800;
@@ -2402,7 +2517,7 @@ body.slot-dragging * {
 
 @media (max-width: 620px) {
   .topbar {
-    padding: 0 12px;
+    --topbar-pad-x: 12px;
   }
 
   .status {
@@ -2420,15 +2535,18 @@ body.slot-dragging * {
 
 /* --- Appearance: presets, colour pickers, wallpaper ----------------------- */
 
-/* A saved look is the starting point, so it sits above everything else. */
-.preset-row {
+/* A line of controls inside a setting: the saved looks, and the note about colour
+   overrides. Deliberately *not* `.preset-row` - that one is the DSP window's
+   saved-chain card (background, border, radius), and borrowing the name painted a
+   card around these rows. */
+.setting-inline {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.preset-row select {
+.setting-inline select {
   flex: 1;
   width: auto;
   min-width: 160px;

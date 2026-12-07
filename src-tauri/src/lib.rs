@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod ipc;
 pub mod routing;
+pub mod titlebar;
 pub mod tray;
 pub mod window_fade;
 pub mod window_hook;
@@ -243,11 +244,20 @@ pub fn run() {
             let handle = app.handle().clone();
             ipc::listen(ipc::SHOW_MAIN, move || tray::show_window(&handle));
 
+            // The window is created hidden: paint it with the colour the saved theme
+            // gives `html` before it can appear, because the config's
+            // `backgroundColor` is only the dark default.
+            app_settings::paint_window_background(app.handle());
+
             // The colour scheme and the extra bindings live in one file both windows
             // read; this re-reads it when the panel writes it and tells the page.
             // The tray's startup tick follows the same signal: the General tab's
             // switch and the menu entry are two views of one registry value.
-            app_settings::watch(app.handle(), |handle| tray::sync_autostart(handle));
+            app_settings::watch(app.handle(), |handle| {
+                tray::sync_autostart(handle);
+                // A new theme repaints the window's own background as well.
+                app_settings::paint_window_background(handle);
+            });
 
             // The panel is what most people open the app for, so it comes up first
             // and this window stays hidden (its config says `visible: false`); the
@@ -319,6 +329,13 @@ pub fn run() {
             audio::load_preset,
             audio::delete_preset,
             system_stats,
+            // The window's own title bar (`src/titlebar.rs`).
+            titlebar::window_minimize,
+            titlebar::window_close,
+            titlebar::window_toggle_maximize,
+            titlebar::window_is_maximized,
+            titlebar::window_start_drag,
+            titlebar::window_snap_overlay,
             open_soundboard,
             save_routing,
             app_settings::app_settings_snapshot,
@@ -334,21 +351,19 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building the tauri application")
         .run(|handle, event| match event {
-            // Windows declared in `tauri.conf.json` are created *after* the setup
-            // hook, so "show the right window" can only be decided here.
+            // `Ready` fires once the event loop runs, i.e. after `setup` and after the
+            // panel was spawned - the first moment "did it start?" can be answered.
             tauri::RunEvent::Ready => {
-                if panel_running(handle) {
-                    // The panel is the window people open the app for; this one goes
-                    // back to the tray (a `visible: false` in the config does not
-                    // survive `maximized: true`, so hiding happens here instead).
-                    if let Some(window) = handle.get_webview_window("main") {
-                        let _ = window.hide();
-                    }
-                } else if let Some(window) = handle.get_webview_window("main") {
+                // The panel is the window people open the app for; this one stays
+                // hidden. The config creates it hidden, and the tray or the panel's
+                // `DSP` tab brings it back - maximized on that first show.
+                if !panel_running(handle) {
                     // No panel (missing binary, failed spawn): without this the app
-                    // would start completely invisible.
-                    let _ = window.show();
-                    let _ = window.set_focus();
+                    // would start completely invisible. `show` waits for the page to
+                    // paint, so the window cannot flash white on its way up either.
+                    if let Some(window) = handle.get_webview_window("main") {
+                        window_fade::show(&window);
+                    }
                 }
             }
             // The VST host owns the plugin instances (and their settings), and it

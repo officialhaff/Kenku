@@ -34,8 +34,9 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const APP_TAGLINE: &str = "real-time voice changer & soundboard";
 
 /// Themes the stylesheet knows (`:root[data-theme=...]` in `styles.css`). The first
-/// one is what a fresh install gets and what an unknown value falls back to.
-pub const THEMES: [&str; 4] = ["true-dark", "dark", "midnight", "light"];
+/// one - `dark` - is what a fresh install gets and what an unknown value falls back
+/// to; the rest are choices in the Appearance pane, `true-dark` among them.
+pub const THEMES: [&str; 4] = ["dark", "true-dark", "midnight", "light"];
 /// Accents the stylesheet knows (`:root[data-accent=...]`).
 pub const ACCENTS: [&str; 4] = ["indigo", "teal", "rose", "amber"];
 
@@ -166,6 +167,63 @@ impl Appearance {
             self.wallpaper_position = WALLPAPER_POSITIONS[0].to_string();
         }
         self
+    }
+}
+
+/// The `--bg` a theme paints the window with.
+///
+/// Mirrors the `:root[data-theme=...]` blocks in `styles.css`: the window and the
+/// webview behind the page are filled with it *before* the page exists, so the first
+/// frames (and the gap while a borderless window is resized) match the theme instead
+/// of the config's dark default. Duplicating these five values is deliberate - one
+/// copy is CSS, the other has to be known by a process that has not run the
+/// stylesheet yet - and both sit next to the theme list they belong to.
+fn theme_background(theme: &str) -> &'static str {
+    match theme {
+        "midnight" => "#101218",
+        "light" => "#eceef4",
+        "true-dark" => "#000000",
+        // `dark`, and whatever a hand-edited file invented: `:root` *is* the dark
+        // theme, so an unknown id falls back to the same surface.
+        _ => "#1a1b1e",
+    }
+}
+
+impl Appearance {
+    /// The colour the window is painted with before its page draws: the user's own
+    /// `--bg` override when there is one, otherwise the theme's.
+    pub fn background(&self) -> &str {
+        self.colors
+            .get("--bg")
+            .map(String::as_str)
+            .unwrap_or_else(|| theme_background(&self.theme))
+    }
+}
+
+/// Paints the window (and the webview behind the page) with [`Appearance::background`].
+///
+/// Called at startup - before the window is shown, because the config's
+/// `backgroundColor` is only the dark default - and again whenever the settings
+/// change, so switching to the light theme cannot leave the window's own background
+/// dark behind a resize.
+pub fn paint_window_background(app: &AppHandle) {
+    let (Some(window), Some(settings)) =
+        (app.get_webview_window("main"), app.try_state::<Settings>())
+    else {
+        return;
+    };
+
+    let appearance = settings.get().appearance;
+    let background = appearance.background();
+    match background.parse::<tauri::window::Color>() {
+        Ok(color) => {
+            if let Err(err) = window.set_background_color(Some(color)) {
+                eprintln!("[settings] window background: {err}");
+            }
+        }
+        // `sanitized` already dropped anything that is not hex, so this is a bug, not
+        // user input - say so instead of silently painting the default.
+        Err(err) => eprintln!("[settings] window background {background}: {err}"),
     }
 }
 
@@ -623,10 +681,29 @@ mod tests {
     #[test]
     fn defaults_are_a_usable_application() {
         let settings = AppSettings::default();
-        assert_eq!(settings.appearance.theme, "true-dark");
+        assert_eq!(settings.appearance.theme, "dark");
         assert_eq!(settings.appearance.accent, "indigo");
         assert!(!settings.appearance.compact);
         assert!(settings.bindings.is_empty());
+    }
+
+    #[test]
+    fn the_window_background_follows_the_theme_and_an_override() {
+        let mut look = Appearance {
+            theme: "light".to_string(),
+            ..Appearance::default()
+        };
+        assert_eq!(look.background(), "#eceef4", "the light theme's --bg");
+        look.theme = "true-dark".to_string();
+        assert_eq!(look.background(), "#000000");
+        look.theme = "midnight".to_string();
+        assert_eq!(look.background(), "#101218");
+        look.theme = "dark".to_string();
+        assert_eq!(look.background(), "#1a1b1e");
+        // A colour picked by hand wins over every theme - `styles.css` says the same,
+        // which is exactly why the window has to read it too.
+        look.colors.insert("--bg".to_string(), "#123456".to_string());
+        assert_eq!(look.background(), "#123456");
     }
 
     #[test]
@@ -638,7 +715,7 @@ mod tests {
             ..Appearance::default()
         }
         .sanitized();
-        assert_eq!(appearance.theme, "true-dark", "unknown themes fall back");
+        assert_eq!(appearance.theme, "dark", "unknown themes fall back");
         assert_eq!(appearance.accent, "indigo");
         // ...but the rest of the file is kept.
         assert!(appearance.compact);
@@ -670,7 +747,7 @@ mod tests {
         assert!(!neon.colors.contains_key("bad"));
         assert_eq!(
             settings.presets.get("Broken").map(|look| look.theme.as_str()),
-            Some("true-dark"),
+            Some("dark"),
             "a broken theme inside a preset falls back too"
         );
     }

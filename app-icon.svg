@@ -1,0 +1,45 @@
+<!-- Source for `npm run tauri icon app-icon.svg`.
+
+     One square, transparent-backed 1024x1024 canvas; `tauri icon` turns it into
+     the whole `src-tauri/icons` set (32x32.png, 128x128.png, 128x128@2x.png,
+     icon.ico with every Windows size, icon.icns, the Store logos). That set is
+     what the window/taskbar icon, the installer and the tray use on Windows:
+     the tray takes `app.default_window_icon()`, which Tauri reads from the .ico
+     embedded in the exe.
+
+     The badge is `#5865f2`, the `accent` of the Dark theme (the Discord blurple)
+     and of the default indigo accent, so the tray matches the window. The glyph
+     is the same fox as `src/assets/logo.svg`, at 13x so it fills a little over
+     70% of the badge and stays readable at 16 px. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <rect width="1024" height="1024" rx="230" fill="#5865f2" />
+  <g transform="translate(512 512) scale(13) translate(-32 -30.85)">
+    <path
+      fill="#fff"
+      fill-rule="evenodd"
+      d="M30.4 55.6
+         Q32 58.2 33.6 55.6
+         C34.6 53.4 36.4 50.4 39 45.5
+         C42.1 39.6 51.4 29.9 52.5 27
+         C53.4 24.6 54 22.8 54.5 21
+         L59 3.5
+         C53.2 8.6 47.2 13.4 42 17
+         C38.2 15.8 34.8 15.2 32 15.2
+         C29.2 15.2 25.8 15.8 22 17
+         C16.8 13.4 10.8 8.6 5 3.5
+         L9.5 21
+         C10 22.8 10.6 24.6 11.5 27
+         C12.6 29.9 21.9 39.6 25 45.5
+         C27.6 50.4 29.4 53.4 30.4 55.6
+         Z
+         M25.3 25.6
+         a2.8 3.7 0 1 0 0.02 7.4
+         a2.8 3.7 0 1 0 -0.02 -7.4
+         Z
+         M38.7 25.6
+         a2.8 3.7 0 1 0 0.02 7.4
+         a2.8 3.7 0 1 0 -0.02 -7.4
+         Z"
+    />
+  </g>
+</svg>

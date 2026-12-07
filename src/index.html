@@ -11,8 +11,15 @@
   <body>
     <header class="topbar">
       <div class="brand">
-        <span class="brand-name">KEN<span class="accent">KU</span></span>
-        <span class="brand-sub">real-time voice changer</span>
+        <!-- Painted from `assets/logo.svg` as a mask, so it takes `--brand` (the
+             "logo" colour in Appearance) instead of a per-theme bitmap. -->
+        <span class="brand-logo" role="img" aria-label="Kenku logo"></span>
+        <!-- Wordmark and subtitle keep their shared baseline; this box is what
+             the mark is centred against. -->
+        <span class="brand-text">
+          <span class="brand-name">KEN<span class="accent">KU</span></span>
+          <span class="brand-sub">real-time voice changer</span>
+        </span>
       </div>
 
       <!-- The two halves of the product. "DSP" is this window; "Soundboard"

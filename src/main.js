@@ -5,6 +5,8 @@ const { invoke } = window.__TAURI__.core;
 // (every range input paints its filled part).
 import { initAppSettings } from "./settings.js";
 import { paintSlider, paintSliders } from "./sliders.js";
+// The window's own title bar (`decorations: false`): buttons, drag, Snap Layouts.
+import { initTitlebar } from "./titlebar.js";
 
 const inputSelect = document.querySelector("#input-device");
 const monitorSelect = document.querySelector("#monitor-device");
@@ -1994,6 +1996,8 @@ document.addEventListener("keydown", (event) => {
 async function init() {
   loadScanListener();
   loadWindowAnimationListeners();
+  // The window's own title bar: buttons, dragging, Snap Layouts.
+  initTitlebar();
   // The gear popup: appearance, the panel's extra bindings, About.
   initAppSettings();
   // The mic test bar runs on its own clock: it polls the engine and animates

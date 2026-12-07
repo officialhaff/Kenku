@@ -10,9 +10,11 @@ const { invoke } = window.__TAURI__.core;
 // About) and the "key press -> combination" rules both live in single modules, so
 // the two windows cannot disagree about either.
 import { initAppSettings } from "./settings.js";
-import { comboFromEvent, isModifierCode, modifierPreview } from "./hotkey-input.js";
+import { comboFromEvent, isModifierCode, modifierPreview, reservedReason } from "./hotkey-input.js";
 // Every range input paints its filled part (see `sliders.js`).
 import { paintSlider, paintSliders } from "./sliders.js";
+// The window's own title bar (`decorations: false`): buttons, drag, Snap Layouts.
+import { initTitlebar } from "./titlebar.js";
 
 const cableSelect = document.querySelector("#cable-device");
 const cableHint = document.querySelector("#cable-hint");
@@ -46,6 +48,7 @@ const hotkeyModal = document.querySelector("#hotkey-modal");
 const hotkeyTitle = document.querySelector("#hotkey-title");
 const hotkeyCapture = document.querySelector("#hotkey-capture");
 const hotkeyError = document.querySelector("#hotkey-error");
+const hotkeyReserved = document.querySelector("#hotkey-reserved");
 const hotkeySaveBtn = document.querySelector("#hotkey-save");
 const hotkeyClearBtn = document.querySelector("#hotkey-clear");
 const hotkeyCloseBtn = document.querySelector("#hotkey-close");
@@ -410,6 +413,12 @@ async function stepTrack(delta) {
 /// `KeyboardEvent.code` -> the name the Rust parser knows. Lives in
 /// `hotkey-input.js` because the settings popup captures keys with the same rules.
 
+// `Win+Z` is registered by Windows for Snap Layouts, so the capture box never sees
+// the press at all (and the panel cannot take it either - `RegisterHotKey` is refused
+// with "already registered"). Saying it up front is the only honest option: without
+// the note, pressing Win+Z looks like a broken box.
+hotkeyReserved.textContent = reservedReason("Win+Z") ?? "";
+
 function hotkeyOpen() {
   return !hotkeyModal.classList.contains("hidden");
 }
@@ -488,7 +497,9 @@ hotkeyCapture.addEventListener("keydown", (event) => {
     showHotkeyError(`that key cannot be used here (${event.code})`);
     return;
   }
-  showHotkeyError("");
+  // A reserved combination can still be captured, the yellow hint says why "Done"
+  // will refuse it - the same message a bare `A` gets, only before the click.
+  showHotkeyError(reservedReason(combo) ?? "");
   pendingHotkey = combo;
   hotkeyCapture.textContent = pendingHotkey;
   hotkeyCapture.classList.add("is-set");
@@ -780,6 +791,8 @@ async function loadWindowAnimationListeners() {
 
 async function init() {
   loadWindowAnimationListeners();
+  // The window's own title bar: buttons, dragging, Snap Layouts.
+  initTitlebar();
   // The gear popup: appearance, these extra bindings, About.
   initAppSettings();
   await loadDevices();

@@ -17,7 +17,11 @@
         "height": 760,
         "minWidth": 720,
         "minHeight": 560,
-        "maximized": true,
+        "maximized": false,
+        "visible": false,
+        "backgroundColor": "#1a1b1e",
+        "decorations": false,
+        "shadow": true,
         "dragDropEnabled": false
       }
     ],

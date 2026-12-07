@@ -18,6 +18,12 @@ const MOD_SHIFT: u32 = 0x0004;
 const MOD_WIN: u32 = 0x0008;
 pub const MOD_NOREPEAT: u32 = 0x4000;
 
+/// Combinations the app needs for itself. `RegisterHotKey` would accept them, but
+/// the window's own title bar relies on them: `Win+Z` opens the Windows 11 Snap
+/// Layouts flyout (`src-tauri/src/titlebar.rs`), so a sound bound to it would steal
+/// the shortcut - the flyout would play the sound instead of offering the layouts.
+const RESERVED: [(u32, u32); 1] = [(MOD_WIN, 0x5A)];
+
 /// A parsed combination: modifier bits plus a virtual key code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hotkey {
@@ -220,6 +226,12 @@ pub fn parse(text: &str) -> Result<Hotkey, String> {
     if vk == 0x1B {
         return Err("Escape stops playback, it cannot be a hotkey".to_string());
     }
+    let mods_bits = mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN);
+    if RESERVED.contains(&(mods_bits, vk)) {
+        return Err(
+            "Win+Z opens the Snap Layouts flyout on Windows 11, it cannot be a hotkey".to_string(),
+        );
+    }
     if mods == 0 && !bare_allowed {
         return Err(
             "add Ctrl, Alt or Shift - a bare key would stop working in every other app".to_string(),
@@ -263,6 +275,16 @@ mod tests {
         assert!(parse("Ctrl+Banana").unwrap_err().contains("Banana"));
         assert!(parse("Ctrl+").is_err());
         assert!(parse("Ctrl+A+B").is_err());
+    }
+
+    #[test]
+    fn win_z_is_reserved_for_the_title_bar() {
+        let err = parse("Win+Z").expect_err("Win+Z belongs to the Snap Layouts flyout");
+        assert!(err.contains("Snap"), "{err}");
+        // Only that exact combination: other modifiers on Z are still free.
+        assert!(parse("Ctrl+Win+Z").is_ok());
+        assert!(parse("Win+Shift+Z").is_ok());
+        assert!(parse("Win+A").is_ok());
     }
 
     #[test]

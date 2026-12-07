@@ -76,3 +76,19 @@ export function modifierPreview(event) {
   if (event.metaKey) parts.push("Win");
   return parts.length ? `${parts.join("+")}+…` : "press a key…";
 }
+
+/// Combinations the app reserves for itself, mirroring `RESERVED` in
+/// `src-tauri/src/hotkey_text.rs`: the window's title bar opens the Windows 11 Snap
+/// Layouts flyout with `Win+Z`, so a sound bound to it would steal the shortcut.
+const RESERVED = new Map([
+  ["Win+Z", "Win+Z opens the Snap Layouts flyout on Windows 11, it cannot be a hotkey"],
+]);
+
+/// Why `combination` cannot be bound, or `null` when it can.
+///
+/// The backend refuses a reserved combination too; the point of saying it *while the
+/// key is still in the capture box* is that "Done" would otherwise look broken - the
+/// popup would simply keep the old combination and nothing would explain why.
+export function reservedReason(combination) {
+  return combination ? (RESERVED.get(combination) ?? null) : null;
+}

@@ -11,7 +11,7 @@
 // the extra bindings are the sound panel's, because that process is the one that
 // registers them and therefore the only one that can report "already taken".
 
-import { comboFromEvent, isModifierCode, modifierPreview } from "./hotkey-input.js";
+import { comboFromEvent, isModifierCode, modifierPreview, reservedReason } from "./hotkey-input.js";
 // Ranges (the wallpaper's blur and wash) paint their filled part like every other.
 import { paintSliders } from "./sliders.js";
 
@@ -421,7 +421,7 @@ function renderAppearance(pane) {
 function presetRow() {
   const row = settingRow("Presets", "A saved look is the whole appearance - colours, wallpaper, density.");
   const line = document.createElement("div");
-  line.className = "preset-row";
+  line.className = "setting-inline";
 
   const names = Object.keys(snapshot?.presets ?? {}).sort();
   const select = document.createElement("select");
@@ -485,7 +485,7 @@ function colourGrid(look, save) {
   const count = Object.keys(overrides).length;
   if (count > 0) {
     const line = document.createElement("div");
-    line.className = "preset-row";
+    line.className = "setting-inline";
     const note = document.createElement("span");
     note.className = "setting-hint";
     note.textContent = `${count} colour override${count === 1 ? "" : "s"} beating the theme.`;
@@ -868,7 +868,7 @@ function renderBindings(pane) {
   pane.append(
     hint(
       canEdit
-        ? "One combination belongs to one action. Click a field and press the keys; a warning means another program already owns them."
+        ? "One combination belongs to one action. Click a field and press the keys; a warning means another program already owns them. Win+Z is left to Windows (it opens the Snap Layouts flyout before any application sees it)."
         : "Registered by the sound panel, so that window is where they are changed. Listed here for reference.",
     ),
   );
@@ -961,6 +961,15 @@ function hotkeyField(action, value) {
       showError("That key cannot be used here (" + event.code + ")");
       return;
     }
+    // This field saves on capture, so there is no "Done" step that could explain a
+    // refusal afterwards: a reserved combination is reported here and never sent.
+    const reserved = reservedReason(combo);
+    if (reserved) {
+      stop();
+      show(value);
+      showError(reserved);
+      return;
+    }
     stop();
     saveBinding(action, combo, show);
   });
@@ -1002,13 +1011,27 @@ function renderAbout(pane) {
 
   const card = document.createElement("div");
   card.className = "about-card";
+
+  // The mark, the wordmark and the tagline are one row. The logo is the same
+  // `assets/logo.svg` the header paints, as a mask, so it takes `--brand` and
+  // follows the theme (see `styles.css`).
+  const head = document.createElement("div");
+  head.className = "about-head";
+  const logo = document.createElement("span");
+  logo.className = "about-logo";
+  logo.setAttribute("role", "img");
+  logo.setAttribute("aria-label", "Kenku logo");
+  const titles = document.createElement("div");
+  titles.className = "about-titles";
   const name = document.createElement("div");
   name.className = "about-name";
   name.innerHTML = 'KEN<span class="accent">KU</span>';
   const tagline = document.createElement("p");
   tagline.className = "about-tagline";
   tagline.textContent = app.tagline ?? "";
-  card.append(name, tagline);
+  titles.append(name, tagline);
+  head.append(logo, titles);
+  card.append(head);
 
   const list = document.createElement("dl");
   list.className = "about-list";

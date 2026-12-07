@@ -1,0 +1,41 @@
+<!-- Placeholder mark for kenku: a fox cub, head on (big ears, narrow muzzle).
+
+     The app uses this file as a CSS mask (`.brand-logo` / `.about-logo` in
+     styles.css), so only the alpha channel matters: the shape is painted with
+     the `brand` custom property, i.e. the "logo" colour in Settings > Appearance,
+     so it follows the theme. `app-icon.svg` at the repository root reuses the same
+     outline for the tray/taskbar icon.
+
+     To bring your own logo: replace the `d` attributes (or the whole file) and
+     keep it square with a transparent background. An XML comment may not contain
+     a double hyphen, so spell CSS custom properties as `var( name )` if you add
+     notes here. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <path
+    fill="#fff"
+    fill-rule="evenodd"
+    d="M30.4 55.6
+       Q32 58.2 33.6 55.6
+       C34.6 53.4 36.4 50.4 39 45.5
+       C42.1 39.6 51.4 29.9 52.5 27
+       C53.4 24.6 54 22.8 54.5 21
+       L59 3.5
+       C53.2 8.6 47.2 13.4 42 17
+       C38.2 15.8 34.8 15.2 32 15.2
+       C29.2 15.2 25.8 15.8 22 17
+       C16.8 13.4 10.8 8.6 5 3.5
+       L9.5 21
+       C10 22.8 10.6 24.6 11.5 27
+       C12.6 29.9 21.9 39.6 25 45.5
+       C27.6 50.4 29.4 53.4 30.4 55.6
+       Z
+       M25.3 25.6
+       a2.8 3.7 0 1 0 0.02 7.4
+       a2.8 3.7 0 1 0 -0.02 -7.4
+       Z
+       M38.7 25.6
+       a2.8 3.7 0 1 0 0.02 7.4
+       a2.8 3.7 0 1 0 -0.02 -7.4
+       Z"
+  />
+</svg>
