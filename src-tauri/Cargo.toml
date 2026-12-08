@@ -82,7 +82,7 @@ symphonia = { version = "0.6", features = [
 # come back the day an impulse-response loader needs it.
 
 # --- Infrastructure ---
-toml = "0.8"
+toml = "1.2"
 anyhow = "1"
 thiserror = "2"
 directories = "5"
