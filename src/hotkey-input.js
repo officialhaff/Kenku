@@ -8,6 +8,8 @@
 // (`settings.js`), so both capture fields accept exactly the same keys - and the
 // names here are the ones `src-tauri/src/hotkey_text.rs` understands.
 
+import { t } from "./i18n.js";
+
 const CODE_NAMES = {
   Space: "Space",
   Tab: "Tab",
@@ -74,17 +76,17 @@ export function modifierPreview(event) {
   if (event.altKey) parts.push("Alt");
   if (event.shiftKey) parts.push("Shift");
   if (event.metaKey) parts.push("Win");
-  return parts.length ? `${parts.join("+")}+…` : "press a key…";
+  return parts.length ? `${parts.join("+")}+…` : t("common.pressKey");
 }
 
 /// Combinations the app reserves for itself, mirroring `RESERVED` in
 /// `src-tauri/src/hotkey_text.rs`: the window's title bar opens the Windows 11 Snap
 /// Layouts flyout with `Win+Z`, so a sound bound to it would steal the shortcut.
-const RESERVED = new Map([
-  ["Win+Z", "Win+Z opens the Snap Layouts flyout on Windows 11, it cannot be a hotkey"],
-]);
+///
+/// The value is a *key*, not a sentence: the popup translates it (`t(reason)`).
+const RESERVED = new Map([["Win+Z", "hotkey.reservedWinZ"]]);
 
-/// Why `combination` cannot be bound, or `null` when it can.
+/// Why `combination` cannot be bound, as an i18n key, or `null` when it can.
 ///
 /// The backend refuses a reserved combination too; the point of saying it *while the
 /// key is still in the capture box* is that "Done" would otherwise look broken - the

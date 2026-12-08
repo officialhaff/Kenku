@@ -4,6 +4,9 @@ const { invoke } = window.__TAURI__.core;
 // sound panel: one module, two windows. `sliders.js` is imported for its side effect
 // (every range input paints its filled part).
 import { initAppSettings } from "./settings.js";
+// Every string this page draws comes from here (`src/i18n.js`): `t()` for one line,
+// `tn()` for a countable one, `tOptional()` where Rust has a fallback of its own.
+import { locale, t, tOptional, tn } from "./i18n.js";
 import { paintSlider, paintSliders } from "./sliders.js";
 // The window's own title bar (`decorations: false`): buttons, drag, Snap Layouts.
 import { initTitlebar } from "./titlebar.js";
@@ -88,9 +91,29 @@ let scannedPlugins = [];
 let currentSlot = 0;
 let lastVstSignature = "";
 
-function setStatus(kind, text) {
-  statusDot.className = "status-dot" + (kind ? ` ${kind}` : "");
-  statusText.textContent = text;
+// The transport line, kept as a key rather than as text: a language change repaints
+// it without asking the backend anything. A message the backend wrote (an error
+// string, a device name) is passed through as itself - `t()` hands back a string it
+// has no key for unchanged.
+let statusKind = "";
+let statusKey = "common.stopped";
+let statusParams = {};
+/// Set once `init()` has drawn the window: only then does a language change have
+/// anything of its own to repaint (see `relocalize`).
+let pageReady = false;
+
+function setStatus(kind, key, params) {
+  statusKind = kind;
+  statusKey = key;
+  statusParams = params ?? {};
+  paintStatus();
+}
+
+function paintStatus() {
+  statusDot.className = "status-dot" + (statusKind ? ` ${statusKind}` : "");
+  statusText.textContent = t(statusKey, statusParams);
+  // The markup carries `data-i18n` for the first paint; this one is the truth.
+  statusText.removeAttribute("data-i18n");
 }
 
 function setRunning(value) {
@@ -115,7 +138,13 @@ function deviceDetails(device) {
   const parts = [];
   if (device.channels > 0) {
     const rate = device.sample_rate ? `${device.sample_rate / 1000} kHz ` : "";
-    parts.push(`${device.channels} ch @ ${rate}${device.sample_format}`.trim());
+    parts.push(
+      t("device.details", {
+        channels: device.channels,
+        rate,
+        format: device.sample_format ?? "",
+      }),
+    );
   }
   for (const value of [device.driver, device.interface, device.device_type, device.id]) {
     if (value) parts.push(value);
@@ -141,9 +170,9 @@ function renderSelect(select, devices, emptyLabel) {
     // into the label itself.
     option.textContent =
       device.name +
-      (device.is_default ? " (default)" : "") +
-      (device.is_virtual ? " · virtual" : "") +
-      (device.channels > 0 ? ` · ${device.channels} ch` : "");
+      (device.is_default ? t("device.defaultSuffix") : "") +
+      (device.is_virtual ? t("device.virtualSuffix") : "") +
+      (device.channels > 0 ? t("device.channelsSuffix", { channels: device.channels }) : "");
     option.title = deviceDetails(device);
     option.dataset.channels = String(device.channels ?? 0);
     select.appendChild(option);
@@ -229,9 +258,12 @@ tabSoundboard.addEventListener("click", async () => {
     await invoke("open_soundboard");
     // The window is hidden by now; when it comes back the transport line should
     // not still say "opening the sound panel…".
-    setStatus(running ? "running" : "", running ? "running" : "stopped");
+    setStatus(
+      running ? "running" : "",
+      running ? "common.running" : "common.stopped",
+    );
   } catch (err) {
-    setStatus("error", `Soundboard: ${err}`);
+    setStatus("error", "dsp.soundboardFailed", { error: err });
   }
 });
 
@@ -244,16 +276,20 @@ tabSoundboard.addEventListener("click", async () => {
 // all and toggling back on is instant.
 
 function renderMonitorLabel(hasDevice, enabled) {
-  monitorValue.textContent = !hasDevice ? "no device" : enabled ? "on" : "muted";
+  monitorValue.textContent = !hasDevice
+    ? t("common.noDevice")
+    : enabled
+      ? t("common.on")
+      : t("common.muted");
   monitorValue.classList.toggle("off", !hasDevice || !enabled);
   monitorEnabled.disabled = !hasDevice;
   // The level only exists while there is something to hear.
   monitorGainRow.hidden = !hasDevice || !enabled;
   monitorSwitch.title = !hasDevice
-    ? "Pick a monitor device to hear yourself"
+    ? t("monitor.pickTitle")
     : enabled
-      ? "You hear the processed voice on the monitor. Click to mute it (Discord keeps working)."
-      : "Monitoring is muted - you don't hear yourself. Click to listen again.";
+      ? t("monitor.onTitle")
+      : t("monitor.offTitle");
 }
 
 function applyMonitor(send = true) {
@@ -262,7 +298,7 @@ function applyMonitor(send = true) {
   renderMonitorLabel(hasDevice, enabled);
   if (!send) return;
   invoke("set_monitor", { enabled }).catch((err) =>
-    setStatus("error", `Monitor toggle failed: ${err}`),
+    setStatus("error", "monitor.toggleFailed", { error: err }),
   );
   savePrefs();
 }
@@ -279,7 +315,7 @@ function applyMonitorGain(send = true) {
   clearTimeout(monitorGainTimer);
   monitorGainTimer = setTimeout(() => {
     invoke("set_monitor_gain", { value: percent / 100 }).catch((err) =>
-      setStatus("error", `Monitor volume: ${err}`),
+      setStatus("error", "monitor.volumeFailed", { error: err }),
     );
     savePrefs();
   }, 120);
@@ -292,14 +328,17 @@ function shortDeviceName(name) {
   return core ? core[1].trim() : name;
 }
 
+/// How many virtual cables the last enumeration found: the hint under the picker is
+/// rebuilt from it on a language change, without asking the engine again.
+let lastVirtualCount = 0;
+
 function updateCableHint(virtualCount) {
+  lastVirtualCount = virtualCount;
   if (virtualCount === 0) {
-    cableHint.textContent =
-      "Virtual cable not found. Install VB-CABLE (or VoiceMeeter) to send the processed voice to Discord/OBS.";
+    cableHint.textContent = t("routing.cableMissing");
     cableHint.classList.add("warn");
   } else {
-    cableHint.textContent =
-      "In the other app pick the cable's recording device as microphone and disable its noise suppression / echo cancellation / AGC.";
+    cableHint.textContent = t("routing.cableHint");
     cableHint.classList.remove("warn");
   }
 }
@@ -318,7 +357,7 @@ async function refreshDevices() {
 
     // Real hardware only for local monitoring.
     const monitorDevices = list.outputs.filter((d) => !d.is_virtual);
-    renderSelect(monitorSelect, monitorDevices, "— none —");
+    renderSelect(monitorSelect, monitorDevices, t("common.none"));
     if (
       prefs.monitor !== undefined &&
       [...monitorSelect.options].some((o) => o.value === prefs.monitor)
@@ -332,7 +371,7 @@ async function refreshDevices() {
 
     // Virtual cables only for the "send it to another app" output.
     const virtualDevices = list.outputs.filter((d) => d.is_virtual);
-    renderSelect(cableSelect, virtualDevices, "— none —");
+    renderSelect(cableSelect, virtualDevices, t("common.none"));
     if (prefs.cable && virtualDevices.some((d) => d.name === prefs.cable)) {
       cableSelect.value = prefs.cable;
     } else if (virtualDevices.length > 0) {
@@ -345,17 +384,17 @@ async function refreshDevices() {
     // mic test bar has to follow the selected device.
     syncMicPreview();
   } catch (err) {
-    setStatus("error", `Failed to list devices: ${err}`);
+    setStatus("error", "dsp.listDevicesFailed", { error: err });
   }
 }
 
 async function start() {
   if (!monitorSelect.value && !cableSelect.value) {
-    setStatus("error", "Select a monitor and/or a virtual output first");
+    setStatus("error", "dsp.selectFirst");
     return;
   }
   try {
-    setStatus("", "starting…");
+    setStatus("", "common.starting");
     await invoke("start", {
       inputDevice: inputSelect.value,
       monitorDevice: monitorSelect.value || null,
@@ -364,7 +403,7 @@ async function start() {
       inputChannels: inputChannelsSelect.value,
     });
     setRunning(true);
-    setStatus("running", "running");
+    setStatus("running", "common.running");
   } catch (err) {
     // The engine reports partial failures (e.g. the cable could not be opened)
     // as an error even though the rest of the pipeline is up, so ask it what
@@ -379,9 +418,9 @@ async function stop() {
   try {
     await invoke("stop");
     setRunning(false);
-    setStatus("", "stopped");
+    setStatus("", "common.stopped");
   } catch (err) {
-    setStatus("error", `Stop failed: ${err}`);
+    setStatus("error", "dsp.stopFailed", { error: err });
   }
 }
 
@@ -446,7 +485,7 @@ function micScale(level) {
 }
 
 function micDbText(level) {
-  if (!(level > 0)) return "silent";
+  if (!(level > 0)) return t("mic.silent");
   return `${Math.max(MIC_FLOOR_DB, 20 * Math.log10(level)).toFixed(0)} dB`;
 }
 
@@ -471,8 +510,8 @@ function resetMicMeter() {
   micMeterFill.style.width = "0%";
   micMeterPeak.style.opacity = "0";
   micMeter.setAttribute("aria-valuenow", "0");
-  micMeter.title = "Turn the microphone test on to see its level";
-  renderMicLabel("off", "off");
+  micMeter.title = t("mic.meterOffTitle");
+  renderMicLabel(t("common.off"), "off");
 }
 
 // The "Mic test" switch. Off is the default: no preview stream is opened, the
@@ -483,7 +522,7 @@ function applyMicTest() {
   if (micTestEnabled) {
     // Turning it on is a fresh chance for a device that failed to open.
     micPreviewFailed = null;
-    micMeter.title = "Live level of the selected microphone";
+    micMeter.title = t("mic.liveTitle");
     renderMicLabel("—", "idle");
   } else {
     resetMicMeter();
@@ -507,12 +546,12 @@ async function pollMicLevel() {
       // Nothing is metering right now: a device switch, a preview that is
       // still opening, or no microphone selected at all.
       micTarget = 0;
-      if (micPreviewError) renderMicLabel("mic unavailable", "warn");
+      if (micPreviewError) renderMicLabel(t("mic.unavailable"), "warn");
       else renderMicLabel("—", "idle");
     }
   } catch (err) {
     micTarget = 0;
-    if (micTestEnabled) renderMicLabel("mic unavailable", "warn");
+    if (micTestEnabled) renderMicLabel(t("mic.unavailable"), "warn");
   } finally {
     micPolling = false;
   }
@@ -592,13 +631,13 @@ async function runMicPreview() {
           await invoke("start_mic_monitor", { inputDevice: wanted });
           micPreviewFailed = null;
           micPreviewError = false;
-          micMeter.title = "Live level of the selected microphone";
+          micMeter.title = t("mic.liveTitle");
         } catch (err) {
           micPreviewOpen = null;
           micPreviewFailed = wanted;
           micPreviewError = true;
-          renderMicLabel("mic unavailable", "warn");
-          micMeter.title = `The microphone could not be opened for the test: ${err}`;
+          renderMicLabel(t("mic.unavailable"), "warn");
+          micMeter.title = t("mic.openFailed", { error: err });
         }
       }
     }
@@ -688,6 +727,25 @@ function dspCatalogEntry(kind) {
   return dspStatus.catalog.find((entry) => entry.id === kind) ?? null;
 }
 
+/// The effect's name in the current language, with the label Rust sends as the
+/// fallback - a language that has not written one yet still shows the effect.
+function dspEffectLabel(entry) {
+  if (!entry) return "";
+  return tOptional(`dsp.effect.${entry.id}.label`) ?? entry.label;
+}
+
+/// Same for the one line the picker shows under the name.
+function dspEffectDescription(entry) {
+  if (!entry) return "";
+  return tOptional(`dsp.effect.${entry.id}.description`) ?? entry.description;
+}
+
+/// One knob's name: the locale file may know it, the effect's own descriptor always
+/// does (`ParamSpec::label` in `audio/effects.rs`).
+function dspParamLabel(kind, spec) {
+  return tOptional(`dsp.param.${kind}.${spec.id}`) ?? spec.label;
+}
+
 /**
  * True when the effect only runs at one sample rate and the pipeline is at
  * another one (DeepFilterNet3 needs 48 kHz). The engine then passes the signal
@@ -722,16 +780,17 @@ function renderDsp() {
   dspEnabled.checked = enabled;
   dspBody.hidden = !enabled;
   dspOffHint.hidden = enabled;
-  dspValue.textContent = enabled ? "on" : "off";
+  dspValue.textContent = enabled ? t("common.on") : t("common.off");
   dspValue.classList.toggle("off", !enabled);
   dspDot.className = "status-dot" + (enabled && effects > 0 ? " running" : "");
   dspText.textContent = !enabled
-    ? "off"
+    ? t("common.off")
     : effects === 0
-      ? "no effects"
-      : `${effects} effect${effects === 1 ? "" : "s"}${
-          dspStatus.latency_ms >= 0.5 ? ` · +${Math.round(dspStatus.latency_ms)} ms` : ""
-        }`;
+      ? t("dsp.noEffects")
+      : tn("dsp.effects", effects) +
+        (dspStatus.latency_ms >= 0.5
+          ? t("dsp.latency", { ms: Math.round(dspStatus.latency_ms) })
+          : "");
 
   if (!enabled) {
     dspSlots.innerHTML = "";
@@ -749,9 +808,12 @@ function renderDsp() {
   const full = visibleDspSlots >= DSP_MAX_SLOTS;
   dspAddSlotBtn.disabled = full;
   dspAddSlotBtn.title = full
-    ? `All ${DSP_MAX_SLOTS} slots are in use`
-    : "Add an empty slot (up to 10)";
-  dspSlotCount.textContent = `${visibleDspSlots} / ${DSP_MAX_SLOTS} slots`;
+    ? t("common.allSlotsUsed", { max: DSP_MAX_SLOTS })
+    : t("common.addSlotTitle", { max: DSP_MAX_SLOTS });
+  dspSlotCount.textContent = t("common.slotCount", {
+    used: visibleDspSlots,
+    total: DSP_MAX_SLOTS,
+  });
 
   // Polling every 1.5 s must not rebuild the DOM (that also destroys button
   // focus/hover); only re-render when something actually changed.
@@ -781,32 +843,36 @@ function buildDspRow(index, slot) {
   idx.textContent = "#" + (index + 1);
 
   if (slot) {
+    const entry = dspCatalogEntry(slot.kind);
+    const label = dspEffectLabel(entry) || slot.label;
+
     const handle = document.createElement("span");
     handle.className = "drag-handle";
-    handle.title = "Drag onto another slot to move or swap";
+    handle.title = t("common.dragHandle");
     handle.setAttribute("aria-hidden", "true");
 
     const name = document.createElement("span");
     name.className = "vst-slot-name";
-    name.textContent = slot.label;
-    name.title = slot.label;
+    name.textContent = label;
+    name.title = label;
 
     const values = document.createElement("span");
     values.className = "dsp-slot-value";
-    const entry = dspCatalogEntry(slot.kind);
     const mismatch = dspRateMismatch(entry);
     if (mismatch) {
-      values.textContent = `inactive · needs ${entry.sample_rate / 1000} kHz`;
+      const needed = entry.sample_rate / 1000;
+      const actual = (dspStatus.sample_rate / 1000).toFixed(1);
+      values.textContent = t("dsp.inactiveRate", { rate: needed });
       values.classList.add("warn");
-      values.title = `DeepFilterNet needs a ${entry.sample_rate / 1000} kHz pipeline; this one runs at ${(dspStatus.sample_rate / 1000).toFixed(1)} kHz, so the effect passes the voice through untouched.`;
+      values.title = t("dsp.inactiveRateTitle", { needed, actual });
     } else {
       values.textContent = dspSlotSummary(slot);
     }
 
     const controls = document.createElement("button");
     controls.className = "btn";
-    controls.textContent = "Controls";
-    controls.title = `Open the parameters of ${slot.label}`;
+    controls.textContent = t("dsp.controls");
+    controls.title = t("dsp.controlsTitle", { label });
     controls.addEventListener("click", (event) => {
       event.stopPropagation();
       openDspParams(index);
@@ -815,7 +881,7 @@ function buildDspRow(index, slot) {
     const remove = document.createElement("button");
     remove.className = "btn btn-ghost";
     remove.textContent = "×";
-    remove.title = "Remove this effect";
+    remove.title = t("dsp.removeTitle");
     remove.addEventListener("click", (event) => {
       event.stopPropagation();
       removeDsp(index);
@@ -823,7 +889,7 @@ function buildDspRow(index, slot) {
 
     row.append(idx, handle, name, values, controls, remove);
     row.tabIndex = 0;
-    row.title = "Click to edit, drag to another slot, or press Alt+↑/↓";
+    row.title = t("dsp.rowTitle");
     row.addEventListener("click", () => openDspParams(index));
     row.addEventListener("keydown", (event) => onSlotKeydown(event, index, moveDsp));
     bindSlotDrag(row, index, { container: dspSlots, onMove: moveDsp });
@@ -832,8 +898,8 @@ function buildDspRow(index, slot) {
 
   const add = document.createElement("button");
   add.className = "btn vst-add-btn";
-  add.textContent = "+ Add effect";
-  add.title = `Pick an effect for slot ${index + 1}`;
+  add.textContent = t("dsp.addEffect");
+  add.title = t("dsp.addEffectTitle", { slot: index + 1 });
   add.addEventListener("click", (event) => {
     event.stopPropagation();
     openDspPicker(index);
@@ -846,7 +912,7 @@ function buildDspRow(index, slot) {
     const collapse = document.createElement("button");
     collapse.className = "btn btn-ghost";
     collapse.textContent = "×";
-    collapse.title = "Hide this empty slot";
+    collapse.title = t("common.hideEmptySlot");
     collapse.addEventListener("click", (event) => {
       event.stopPropagation();
       removeEmptyDspSlot(index);
@@ -855,7 +921,7 @@ function buildDspRow(index, slot) {
   }
 
   // The whole empty row is a picker button, not just the small `+ Add effect`.
-  row.title = `Slot ${index + 1} · pick an effect`;
+  row.title = t("dsp.slotPickTitle", { slot: index + 1 });
   row.addEventListener("click", () => openDspPicker(index));
   return row;
 }
@@ -866,7 +932,7 @@ function buildDspRow(index, slot) {
 
 function openDspPicker(slot) {
   dspPickerSlot = slot;
-  dspPickerTitle.textContent = `Slot ${slot + 1} · choose an effect`;
+  dspPickerTitle.textContent = t("dsp.pickerSlotTitle", { slot: slot + 1 });
   renderDspPicker();
   dspPickerModal.classList.remove("hidden");
 }
@@ -877,20 +943,23 @@ function renderDspPicker() {
   const current = dspStatus.slots[dspPickerSlot] ?? null;
 
   for (const entry of dspStatus.catalog) {
+    const label = dspEffectLabel(entry);
+    const description = dspEffectDescription(entry);
+
     const tile = document.createElement("button");
     tile.type = "button";
     tile.className = "dsp-tile" + (current?.kind === entry.id ? " is-current" : "");
-    tile.title = entry.description;
+    tile.title = description;
 
     const name = document.createElement("span");
     name.className = "dsp-tile-name";
-    name.textContent = entry.label;
+    name.textContent = label;
 
-    const description = document.createElement("span");
-    description.className = "dsp-tile-description";
-    description.textContent = entry.description;
+    const line = document.createElement("span");
+    line.className = "dsp-tile-description";
+    line.textContent = description;
 
-    tile.append(name, description);
+    tile.append(name, line);
     tile.addEventListener("click", () => pickDspEffect(entry.id));
     dspPicker.appendChild(tile);
   }
@@ -908,7 +977,7 @@ async function pickDspEffect(kind) {
     openDspParams(slot);
     saveDspRack();
   } catch (err) {
-    setStatus("error", `Could not add the effect: ${err}`);
+    setStatus("error", "dsp.addFailed", { error: err });
   }
 }
 
@@ -921,15 +990,20 @@ function openDspParams(slot) {
   if (!entry) return;
 
   dspParamsSlot = slot;
-  dspParamsTitle.textContent = `${state.label} · slot ${slot + 1}`;
-  dspParamsDescription.textContent = entry.description;
+  dspParamsTitle.textContent = t("dsp.slotOf", {
+    label: dspEffectLabel(entry) || state.label,
+    slot: slot + 1,
+  });
+  dspParamsDescription.textContent = dspEffectDescription(entry);
   if (dspRateMismatch(entry)) {
     // The effect cannot run at this rate, so say it instead of showing knobs
     // that do nothing.
-    dspParamsHint.textContent = `Needs ${entry.sample_rate / 1000} kHz · running at ${(dspStatus.sample_rate / 1000).toFixed(1)} kHz, bypassed`;
+    dspParamsHint.textContent = t("dsp.needsRate", {
+      needed: entry.sample_rate / 1000,
+      actual: (dspStatus.sample_rate / 1000).toFixed(1),
+    });
   } else {
-    dspParamsHint.textContent =
-      entry.params.length === 1 ? "1 parameter" : `${entry.params.length} parameters`;
+    dspParamsHint.textContent = tn("dsp.parameters", entry.params.length);
   }
   dspParamsHint.title = dspParamsHint.textContent;
   dspParamsHint.classList.toggle("warn", dspRateMismatch(entry));
@@ -944,7 +1018,7 @@ function openDspParams(slot) {
 
     const label = document.createElement("span");
     label.className = "dsp-param-label";
-    label.textContent = spec.label;
+    label.textContent = dspParamLabel(state.kind, spec);
 
     const value = document.createElement("span");
     value.className = "dsp-param-value";
@@ -995,7 +1069,7 @@ function queueDspParam(slot, index, value) {
       try {
         await invoke("set_dsp_param", entry);
       } catch (err) {
-        setStatus("error", `Parameter change failed: ${err}`);
+        setStatus("error", "dsp.parameterFailed", { error: err });
       }
     }
     for (const entry of entries) {
@@ -1019,7 +1093,7 @@ async function applyDspEnabled() {
     await invoke("set_dsp_enabled", { enabled });
     await refreshDspStatus();
   } catch (err) {
-    setStatus("error", `DSP switch failed: ${err}`);
+    setStatus("error", "dsp.switchFailed", { error: err });
     await refreshDspStatus();
   }
 }
@@ -1044,7 +1118,7 @@ async function removeDsp(slot) {
     await refreshDspStatus();
     saveDspRack();
   } catch (err) {
-    setStatus("error", `Remove effect failed: ${err}`);
+    setStatus("error", "dsp.removeFailed", { error: err });
   }
 }
 
@@ -1056,7 +1130,7 @@ async function moveDsp(from, to) {
     await refreshDspStatus();
     saveDspRack();
   } catch (err) {
-    setStatus("error", `Move failed: ${err}`);
+    setStatus("error", "dsp.moveFailed", { error: err });
   }
 }
 
@@ -1220,9 +1294,9 @@ function renderVstSlots() {
   const full = visibleSlots >= MAX_SLOTS;
   vstAddSlotBtn.disabled = full;
   vstAddSlotBtn.title = full
-    ? "All 10 slots are in use"
-    : "Add an empty slot (up to 10)";
-  vstSlotCount.textContent = `${visibleSlots} / ${MAX_SLOTS} slots`;
+    ? t("common.allSlotsUsed", { max: MAX_SLOTS })
+    : t("common.addSlotTitle", { max: MAX_SLOTS });
+  vstSlotCount.textContent = t("common.slotCount", { used: visibleSlots, total: MAX_SLOTS });
 
   // Polling every second must not rebuild the DOM (that also destroys button
   // focus/hover); only re-render when something actually changed.
@@ -1254,30 +1328,30 @@ function renderVstSlots() {
       // Drag the whole row; the dots on the left advertise it.
       const handle = document.createElement("span");
       handle.className = "drag-handle";
-      handle.title = "Drag onto another slot to move or swap";
+      handle.title = t("common.dragHandle");
       handle.setAttribute("aria-hidden", "true");
 
       const name = document.createElement("span");
       name.className = "vst-slot-name";
-      name.textContent = slot.loading ? `${slot.name} (loading…)` : slot.name;
+      name.textContent = slot.loading ? t("vst.loading", { name: slot.name }) : slot.name;
       name.title = slot.name;
 
       const openBtn = document.createElement("button");
       openBtn.className = "btn";
       if (slot.editor_open) {
-        openBtn.textContent = "Close";
-        openBtn.title = "Close the plugin window";
+        openBtn.textContent = t("common.close");
+        openBtn.title = t("vst.closeTitle");
         openBtn.addEventListener("click", () => closeVstEditor(index));
       } else {
-        openBtn.textContent = "Open";
-        openBtn.title = "Open the plugin window";
+        openBtn.textContent = t("vst.open");
+        openBtn.title = t("vst.openTitle");
         openBtn.addEventListener("click", () => openVstEditor(index));
       }
 
       const removeBtn = document.createElement("button");
       removeBtn.className = "btn btn-ghost";
       removeBtn.textContent = "×";
-      removeBtn.title = "Remove";
+      removeBtn.title = t("common.remove");
       removeBtn.addEventListener("click", () => removeVst(index));
 
       row.appendChild(idx);
@@ -1287,14 +1361,14 @@ function renderVstSlots() {
       row.appendChild(removeBtn);
 
       row.tabIndex = 0;
-      row.title = "Drag to another slot, or press Alt+↑/↓";
+      row.title = t("vst.rowTitle");
       row.addEventListener("keydown", (event) => onSlotKeydown(event, index, moveVst));
       bindSlotDrag(row, index, { container: vstSlots, onMove: moveVst });
     } else {
       const addBtn = document.createElement("button");
       addBtn.className = "btn vst-add-btn";
-      addBtn.textContent = "+ Add plugin";
-      addBtn.title = `Load a plugin into slot ${index + 1}`;
+      addBtn.textContent = t("vst.addPlugin");
+      addBtn.title = t("vst.addPluginTitle", { slot: index + 1 });
       addBtn.addEventListener("click", () => openPicker(index));
 
       row.appendChild(idx);
@@ -1306,7 +1380,7 @@ function renderVstSlots() {
         const collapseBtn = document.createElement("button");
         collapseBtn.className = "btn btn-ghost";
         collapseBtn.textContent = "×";
-        collapseBtn.title = "Hide this empty slot";
+        collapseBtn.title = t("common.hideEmptySlot");
         collapseBtn.addEventListener("click", () => removeEmptySlot(index));
         row.appendChild(collapseBtn);
       }
@@ -1319,11 +1393,11 @@ function renderVstSlots() {
     "status-dot" + (error ? " error" : alive ? " running" : "");
 
   if (error) {
-    vstText.textContent = `vst host: ${error}`;
+    vstText.textContent = t("vst.hostError", { error });
   } else if (!alive) {
-    vstText.textContent = "vst host: stopped";
+    vstText.textContent = t("vst.hostStopped");
   } else {
-    vstText.textContent = ready ? "vst host: running" : "vst host: starting…";
+    vstText.textContent = ready ? t("vst.hostRunning") : t("vst.hostStarting");
   }
 }
 
@@ -1482,9 +1556,9 @@ function onSlotKeydown(event, index, onMove) {
 async function moveVst(from, to) {
   try {
     await invoke("move_vst", { from, to });
-    setStatus("", `Moved plugin from slot ${from + 1} to slot ${to + 1}`);
+    setStatus("", "vst.moveDone", { from: from + 1, to: to + 1 });
   } catch (err) {
-    setStatus("error", `Move failed: ${err}`);
+    setStatus("error", "dsp.moveFailed", { error: err });
   }
   await refreshVstStatus();
 }
@@ -1507,13 +1581,13 @@ async function refreshVstStatus() {
 async function loadVst() {
   const path = vstPath.value.trim();
   if (!path) {
-    setStatus("error", "Enter a plugin path");
+    setStatus("error", "vst.enterPath");
     return;
   }
   // There is no slot picker any more: a typed path goes into the first free slot.
   const slot = firstFreeSlot();
   if (slot < 0) {
-    setStatus("error", `All ${MAX_SLOTS} slots are in use — remove a plugin first`);
+    setStatus("error", "vst.allUsed", { max: MAX_SLOTS });
     return;
   }
   try {
@@ -1521,7 +1595,7 @@ async function loadVst() {
     vstPath.value = "";
     await refreshVstStatus();
   } catch (err) {
-    setStatus("error", `Load VST failed: ${err}`);
+    setStatus("error", "vst.loadFailed", { error: err });
   }
 }
 
@@ -1530,7 +1604,7 @@ async function removeVst(slot) {
     await invoke("remove_vst", { slot });
     await refreshVstStatus();
   } catch (err) {
-    setStatus("error", `Remove VST failed: ${err}`);
+    setStatus("error", "vst.removeFailed", { error: err });
   }
 }
 
@@ -1538,7 +1612,7 @@ async function openVstEditor(slot) {
   try {
     await invoke("open_vst_editor", { slot });
   } catch (err) {
-    setStatus("error", `Open editor failed: ${err}`);
+    setStatus("error", "vst.openEditorFailed", { error: err });
   }
   // The window is created on the host's editor thread; give it a moment before
   // the status poll picks up the new state.
@@ -1549,7 +1623,7 @@ async function closeVstEditor(slot) {
   try {
     await invoke("close_vst_editor", { slot });
   } catch (err) {
-    setStatus("error", `Close editor failed: ${err}`);
+    setStatus("error", "vst.closeEditorFailed", { error: err });
   }
   setTimeout(refreshVstStatus, 120);
 }
@@ -1590,7 +1664,7 @@ async function browseVst() {
   if (vstModal.classList.contains("hidden")) {
     const target = firstFreeSlot();
     if (target < 0) {
-      setStatus("error", `All ${MAX_SLOTS} slots are in use — remove a plugin first`);
+      setStatus("error", "vst.allUsed", { max: MAX_SLOTS });
       return;
     }
     currentSlot = target;
@@ -1600,7 +1674,7 @@ async function browseVst() {
   try {
     folder = await invoke("pick_folder");
   } catch (err) {
-    setStatus("error", `Folder picker failed: ${err}`);
+    setStatus("error", "vst.folderPickerFailed", { error: err });
     return;
   }
   if (!folder) return;
@@ -1622,7 +1696,7 @@ async function browseVst() {
   } catch (err) {
     scanning = false;
     vstScanPanel.classList.add("hidden");
-    setStatus("error", `Scan failed: ${err}`);
+    setStatus("error", "vst.scanFailed", { error: err });
   }
 }
 
@@ -1637,7 +1711,7 @@ function startScanUi(folder) {
   vstScanHint.textContent = folder;
   vstScanHint.title = folder;
   vstScanFill.style.width = "0%";
-  vstScanCurrent.textContent = "Looking for .dll files…";
+  vstScanCurrent.textContent = t("vst.lookingForDlls");
   vstScanCurrent.title = "";
   vstScanCounts.textContent = "";
   vstScanPanel.classList.remove("is-done");
@@ -1648,12 +1722,12 @@ function finishScanUi(folder, plugins) {
   scanning = false;
   vstScanFill.style.width = "100%";
   const count = plugins.length;
-  vstScanCurrent.textContent =
-    count === 0 ? "No VST2 plugins found" : `Found ${count} plugin${count === 1 ? "" : "s"}`;
+  vstScanCurrent.textContent = count === 0 ? t("vst.foundNone") : tn("vst.foundPlugins", count);
   vstScanCurrent.title = "";
   vstScanHint.textContent = folder;
   vstScanHint.title = folder;
-  vstScanCounts.textContent = scanState.total > 0 ? `${scanState.total} files checked` : "";
+  vstScanCounts.textContent =
+    scanState.total > 0 ? tn("vst.filesChecked", scanState.total) : "";
   // The scan is over: the spinner becomes a static tick.
   vstScanPanel.classList.add("is-done");
 }
@@ -1684,9 +1758,10 @@ function onScanProgress(progress) {
   }
 
   const scanned = progress.index;
-  vstScanCounts.textContent =
-    `${scanned} / ${progress.total} files · ${scanState.found} plugin` +
-    (scanState.found === 1 ? "" : "s");
+  vstScanCounts.textContent = tn("vst.scanProgress", scanState.found, {
+    scanned,
+    total: progress.total,
+  });
 }
 
 function scheduleScanListRender() {
@@ -1709,10 +1784,10 @@ function renderVstModal(plugins, options = {}) {
     empty.className = "modal-empty";
     const filtered = (plugins?.length ?? 0) > 0;
     empty.textContent = filtered
-      ? "Nothing matches that filter"
+      ? t("vst.noMatch")
       : scanning
-        ? "Searching for VST2 plugins…"
-        : "No plugins scanned yet — use 'Browse folder…'";
+        ? t("vst.searching")
+        : t("vst.empty");
     vstModalList.appendChild(empty);
     return;
   }
@@ -1745,7 +1820,7 @@ async function selectVstPlugin(plugin) {
     await invoke("load_vst", { slot: currentSlot, path: plugin.path });
     await refreshVstStatus();
   } catch (err) {
-    setStatus("error", `Load VST failed: ${err}`);
+    setStatus("error", "vst.loadFailed", { error: err });
   }
 }
 
@@ -1768,14 +1843,16 @@ function presetMeta(preset) {
   const effects = preset.dsp_count ?? 0;
   const parts = [];
   parts.push(
-    plugins === 0 ? "no plugins" : `${plugins} plugin${plugins === 1 ? "" : "s"}`,
+    plugins === 0 ? t("preset.metaNoPlugins") : tn("preset.metaPlugins", plugins),
   );
   if (effects > 0) {
-    parts.push(`${effects} effect${effects === 1 ? "" : "s"}`);
+    parts.push(tn("dsp.effects", effects));
   }
   if (preset.modified) {
     parts.push(
-      new Date(preset.modified).toLocaleDateString(undefined, {
+      // The date reads the way the language writes dates, not the way the PC is set
+      // up: a window in Russian should not print "12/08/2026" for August.
+      new Date(preset.modified).toLocaleDateString(locale(), {
         day: "2-digit",
         month: "2-digit",
         year: "numeric",
@@ -1789,14 +1866,12 @@ function renderPresets() {
   resetPendingPresetDelete();
   presetList.innerHTML = "";
   presetCount.textContent =
-    presets.length === 0
-      ? "no presets"
-      : `${presets.length} preset${presets.length === 1 ? "" : "s"}`;
+    presets.length === 0 ? t("preset.countNone") : tn("preset.count", presets.length);
 
   if (presets.length === 0) {
     const empty = document.createElement("div");
     empty.className = "preset-empty";
-    empty.textContent = "No presets yet — name the chain above and press Save.";
+    empty.textContent = t("preset.empty");
     presetList.appendChild(empty);
     return;
   }
@@ -1810,7 +1885,7 @@ function renderPresets() {
     const load = document.createElement("button");
     load.type = "button";
     load.className = "preset-load";
-    load.title = `Load "${preset.name}"`;
+    load.title = t("preset.loadTitle", { name: preset.name });
     load.addEventListener("click", () => loadPreset(preset.name));
 
     const name = document.createElement("span");
@@ -1829,7 +1904,7 @@ function renderPresets() {
     remove.type = "button";
     remove.className = "btn btn-ghost preset-delete";
     remove.textContent = "×";
-    remove.title = "Delete this preset (removes its file too)";
+    remove.title = t("preset.deleteTitle");
     remove.addEventListener("click", () => requestDeletePreset(preset.name, remove));
 
     row.appendChild(load);
@@ -1842,9 +1917,9 @@ function requestDeletePreset(name, button) {
   // The first click arms the button, the second one really deletes.
   if (pendingPresetDelete?.name !== name) {
     resetPendingPresetDelete();
-    button.textContent = "Delete?";
+    button.textContent = t("preset.deleteConfirm");
     button.classList.add("is-confirming");
-    button.title = "Click again to delete this preset from this PC";
+    button.title = t("preset.deleteConfirmTitle");
     const timer = setTimeout(resetPendingPresetDelete, 4000);
     pendingPresetDelete = { name, button, timer };
     return;
@@ -1858,7 +1933,7 @@ function resetPendingPresetDelete() {
   clearTimeout(pendingPresetDelete.timer);
   pendingPresetDelete.button.textContent = "×";
   pendingPresetDelete.button.classList.remove("is-confirming");
-  pendingPresetDelete.button.title = "Delete this preset (removes its file too)";
+  pendingPresetDelete.button.title = t("preset.deleteTitle");
   pendingPresetDelete = null;
 }
 
@@ -1867,7 +1942,7 @@ async function refreshPresets() {
     presets = await invoke("list_presets");
   } catch (err) {
     presets = [];
-    setStatus("error", `Could not read the presets: ${err}`);
+    setStatus("error", "preset.listFailed", { error: err });
   }
   if (activePreset && !presets.some((preset) => preset.name === activePreset)) {
     activePreset = "";
@@ -1879,14 +1954,14 @@ async function savePreset() {
   if (presetBusy) return;
   const name = presetName.value.trim();
   if (!name) {
-    setStatus("error", "Give the preset a name first");
+    setStatus("error", "preset.nameRequired");
     presetName.focus();
     return;
   }
 
   presetBusy = true;
   presetSaveBtn.disabled = true;
-  presetSaveBtn.textContent = "Saving…";
+  presetSaveBtn.textContent = t("preset.saving");
   try {
     // The engine holds the built-in chain itself (it is the desired state the
     // window has been writing to all along), so the preset is captured there -
@@ -1895,20 +1970,20 @@ async function savePreset() {
     activePreset = saved.name;
     presetName.value = saved.name;
     await refreshPresets();
-    setStatus("", `Preset "${saved.name}" saved`);
+    setStatus("", "preset.saved", { name: saved.name });
   } catch (err) {
-    setStatus("error", `Save preset failed: ${err}`);
+    setStatus("error", "preset.saveFailed", { error: err });
   } finally {
     presetBusy = false;
     presetSaveBtn.disabled = false;
-    presetSaveBtn.textContent = "Save";
+    presetSaveBtn.textContent = t("common.save");
   }
 }
 
 async function loadPreset(name) {
   if (presetBusy) return;
   presetBusy = true;
-  setStatus("", `loading "${name}"…`);
+  setStatus("", "preset.loading", { name });
   try {
     const result = await invoke("load_preset", { name });
     const preset = result.preset;
@@ -1924,19 +1999,19 @@ async function loadPreset(name) {
 
     const warnings = result.warnings ?? [];
     if (warnings.length === 0) {
-      setStatus("", `Preset "${preset.name}" loaded`);
+      setStatus("", "preset.loaded", { name: preset.name });
     } else {
       // The full list goes to the console, the bar gets the short version.
-      console.warn(`Preset "${preset.name}" loaded with problems:`, warnings);
+      console.warn(t("preset.loadedWithProblems", { name: preset.name }), warnings);
       setStatus(
         "error",
         warnings.length === 1
           ? warnings[0]
-          : `${warnings.length} plugins of "${preset.name}" were not restored`,
+          : tn("preset.notRestored", warnings.length, { name: preset.name }),
       );
     }
   } catch (err) {
-    setStatus("error", `Load preset failed: ${err}`);
+    setStatus("error", "preset.loadFailed", { error: err });
   } finally {
     presetBusy = false;
   }
@@ -1947,9 +2022,9 @@ async function deletePreset(name) {
     await invoke("delete_preset", { name });
     if (activePreset === name) activePreset = "";
     await refreshPresets();
-    setStatus("", `Preset "${name}" deleted`);
+    setStatus("", "preset.deleted", { name });
   } catch (err) {
-    setStatus("error", `Delete preset failed: ${err}`);
+    setStatus("error", "preset.deleteFailed", { error: err });
   }
 }
 
@@ -1977,7 +2052,7 @@ async function refreshStats() {
     const xruns = audio.output_xruns + audio.input_xruns;
     const dropped = audio.dropped_input + audio.dropped_output;
     xrunValue.textContent = audio.running
-      ? `${xruns}${dropped > 0 ? ` · ${dropped} drop` : ""}`
+      ? `${xruns}${dropped > 0 ? t("stats.dropped", { n: dropped }) : ""}`
       : "—";
     xrunValue.classList.toggle("stat-bad", xruns + dropped > 0);
 
@@ -1988,9 +2063,14 @@ async function refreshStats() {
     sinksValue.title =
       audio.running && audio.sinks.length > 0
         ? audio.sinks
-            .map(
-              (sink) =>
-                `${sink.role}: ${sink.name} (xruns ${sink.xruns}, dropped ${sink.dropped}, resync ${sink.resyncs})`,
+            .map((sink) =>
+              t("stats.sinkLine", {
+                role: sink.role,
+                name: sink.name,
+                xruns: sink.xruns,
+                dropped: sink.dropped,
+                resyncs: sink.resyncs,
+              }),
             )
             .join("\n")
         : "";
@@ -2018,9 +2098,9 @@ async function refreshStats() {
     cableMeter.style.width = `${Math.min(100, Math.round(peak * 100))}%`;
     cableMeter.parentElement.title = audio.running
       ? peak > 0.0005
-        ? `Cable level ${(20 * Math.log10(peak)).toFixed(0)} dBFS — the other app should see it`
-        : "Nothing arriving on the cable"
-      : "Not running";
+        ? t("stats.cableLevel", { db: (20 * Math.log10(peak)).toFixed(0) })
+        : t("stats.cableSilent")
+      : t("stats.notRunning");
   } catch (err) {
     // ignore
   }
@@ -2048,13 +2128,44 @@ document.addEventListener("keydown", (event) => {
   dspParamsSlot = -1;
 });
 
+/// After a language change this page rebuilds the text it writes itself - the
+/// markup is repainted by `initI18n`, the counts, hints and tooltips built here are
+/// not. The signature caches are dropped on purpose: they exist to keep a poll from
+/// rebuilding an unchanged rack, which is exactly what has to happen now.
+///
+/// Before `init()` has finished the page is drawing itself for the first time (and
+/// does it in the language that was just loaded), so there is nothing to repaint -
+/// and repainting would only flash a "no cable found" hint before the devices exist.
+function relocalize() {
+  if (!pageReady) return;
+  paintStatus();
+  renderMonitorLabel(Boolean(monitorSelect.value), monitorEnabled.checked);
+  updateCableHint(lastVirtualCount);
+  lastDspSignature = "";
+  renderDsp();
+  lastVstSignature = "";
+  renderVstSlots();
+  renderPresets();
+  micLabelState = "";
+  if (micTestEnabled) {
+    micMeter.title = t("mic.liveTitle");
+    renderMicLabel("—", "idle");
+  } else {
+    resetMicMeter();
+  }
+}
+
+window.addEventListener("i18n:changed", relocalize);
+
 async function init() {
   loadScanListener();
   loadWindowAnimationListeners();
+  // The gear popup: appearance, the panel's extra bindings, About - and the
+  // language, which is read from `settings.json` before anything draws text: every
+  // label below asks `t()` for its words.
+  await initAppSettings();
   // The window's own title bar: buttons, dragging, Snap Layouts.
   initTitlebar();
-  // The gear popup: appearance, the panel's extra bindings, About.
-  initAppSettings();
   // The mic test bar runs on its own clock: it polls the engine and animates
   // the level independently of the once-a-second stats refresh.
   requestAnimationFrame(drawMicMeter);
@@ -2075,7 +2186,7 @@ async function init() {
   micTestEnabled = prefs.micTestOn === true;
   micTestEnabledEl.checked = micTestEnabled;
   if (micTestEnabled) {
-    micMeter.title = "Live level of the selected microphone";
+    micMeter.title = t("mic.liveTitle");
     renderMicLabel("—", "idle");
   } else {
     resetMicMeter();
@@ -2088,7 +2199,9 @@ async function init() {
   await refreshVstStatus();
   await refreshPresets();
   refreshStats();
-  setStatus("", "stopped");
+  setStatus("", "common.stopped");
+  // From here on a language change repaints this page as well (`relocalize`).
+  pageReady = true;
   setInterval(refreshVstStatus, 1500);
   setInterval(refreshDspStatus, 1500);
   setInterval(refreshStats, 1000);

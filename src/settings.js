@@ -10,8 +10,13 @@
 // struct and a row in one of these renderers. A section may be tied to one side -
 // the extra bindings are the sound panel's, because that process is the one that
 // registers them and therefore the only one that can report "already taken".
+//
+// Every string the popup draws goes through `t()` (`src/i18n.js`): the registry
+// below stores keys, not sentences, so the whole dialog follows the language the
+// moment it changes.
 
 import { comboFromEvent, isModifierCode, modifierPreview, reservedReason } from "./hotkey-input.js";
+import { LANGUAGES, currentLanguage, initI18n, t, tn } from "./i18n.js";
 // Ranges (the wallpaper's blur and wash) paint their filled part like every other.
 import { paintSliders } from "./sliders.js";
 
@@ -21,26 +26,26 @@ const { invoke } = window.__TAURI__.core;
 const SECTIONS = [
   {
     id: "general",
-    title: "General",
-    subtitle: "Startup",
+    title: "settings.nav.general",
+    subtitle: "settings.nav.generalSub",
     render: renderGeneral,
   },
   {
     id: "appearance",
-    title: "Appearance",
-    subtitle: "Both windows",
+    title: "settings.nav.appearance",
+    subtitle: "settings.nav.appearanceSub",
     render: renderAppearance,
   },
   {
     id: "soundboard",
-    title: "Soundboard",
-    subtitle: "Extra hotkeys",
+    title: "settings.nav.soundboard",
+    subtitle: "settings.nav.soundboardSub",
     render: renderBindings,
   },
   {
     id: "about",
-    title: "About",
-    subtitle: "Version and author",
+    title: "settings.nav.about",
+    subtitle: "settings.nav.aboutSub",
     render: renderAbout,
   },
 ];
@@ -51,8 +56,8 @@ const SECTIONS = [
 const ACTIONS = [
   {
     id: "toggle_track",
-    title: "Play / pause the current sound",
-    hint: "The sound loaded in the mini-player. Works from any application, like the per-sound hotkeys.",
+    title: "hotkey.action.toggleTrack.title",
+    hint: "hotkey.action.toggleTrack.hint",
   },
 ];
 
@@ -60,18 +65,19 @@ const ACTIONS = [
 ///
 /// Mirrors `COLOR_TOKENS` in `src-tauri/src/app_settings.rs`: the backend drops any
 /// token that is not in *its* copy of this list, so the two cannot drift into a state
-/// where the popup offers something the file refuses to keep.
+/// where the popup offers something the file refuses to keep. The label is a key
+/// (`colour.--bg`), because a colour name is prose like everything else.
 const COLORS = [
-  { token: "--bg", label: "Background" },
-  { token: "--surface", label: "Cards" },
-  { token: "--surface-2", label: "Panels" },
-  { token: "--topbar", label: "Header" },
-  { token: "--border", label: "Borders" },
-  { token: "--text", label: "Text" },
-  { token: "--accent", label: "Accent · buttons" },
-  { token: "--brand", label: "Logo" },
-  { token: "--tile", label: "Sound tiles" },
-  { token: "--slider", label: "Volume sliders" },
+  { token: "--bg", label: "colour.--bg" },
+  { token: "--surface", label: "colour.--surface" },
+  { token: "--surface-2", label: "colour.--surface-2" },
+  { token: "--topbar", label: "colour.--topbar" },
+  { token: "--border", label: "colour.--border" },
+  { token: "--text", label: "colour.--text" },
+  { token: "--accent", label: "colour.--accent" },
+  { token: "--brand", label: "colour.--brand" },
+  { token: "--tile", label: "colour.--tile" },
+  { token: "--slider", label: "colour.--slider" },
 ];
 
 /// Last `app_settings_snapshot`; the popup and `applyAppearance` render from it.
@@ -82,10 +88,32 @@ let ui = null;
 let activeSection = SECTIONS[0].id;
 
 /// Entry point: both pages call this once at startup.
+///
+/// The language is read from the same snapshot as the colours: `settings.json` is
+/// the source of truth for both windows, so neither can start in a language the
+/// other one is not in.
 export async function initAppSettings() {
   await refresh();
   installGear();
   listenForChanges();
+  // The popup's own labels are built once, but the language can change later.
+  window.addEventListener("i18n:changed", relocalize);
+}
+
+/// Repaints everything this module owns after a language change: the sections in
+/// the nav, the open pane, and the gear's own tooltip.
+function relocalize() {
+  const gear = document.querySelector("#settings-btn");
+  if (gear) {
+    gear.title = t("settings.title");
+    gear.setAttribute("aria-label", t("settings.title"));
+  }
+  if (!ui) return;
+  ui.title.textContent = t("settings.title");
+  ui.close.textContent = t("common.close");
+  ui.nav.setAttribute("aria-label", t("settings.sectionsAria"));
+  renderNav();
+  renderPane();
 }
 
 /// Applies the colour scheme to `<html>`; the stylesheet does the rest
@@ -186,9 +214,25 @@ async function refresh() {
   const unchanged = JSON.stringify(next) === JSON.stringify(snapshot);
   snapshot = next;
   if (unchanged) return snapshot;
+  // The language goes first: everything painted below asks `t()` for its text.
+  await applyLanguage(snapshot.language);
   applyAppearance(snapshot.appearance);
   if (ui) renderPane();
   return snapshot;
+}
+
+/// Follows the language the file says both windows speak.
+///
+/// `initI18n` repaints the markup and announces the change (`i18n:changed`), so the
+/// popup and the page re-render their own text without a restart.
+async function applyLanguage(language) {
+  try {
+    await initI18n(language);
+  } catch (err) {
+    // A missing or broken language file must not stop the window: it stays in the
+    // language it already has.
+    console.error("i18n:", err);
+  }
 }
 
 /// The gear sits in front of the name - the leftmost thing in the top bar.
@@ -199,8 +243,8 @@ function installGear() {
   button.type = "button";
   button.id = "settings-btn";
   button.className = "btn btn-ghost btn-icon";
-  button.title = "Settings";
-  button.setAttribute("aria-label", "Settings");
+  button.title = t("settings.title");
+  button.setAttribute("aria-label", t("settings.title"));
   button.textContent = "⚙";
   button.addEventListener("click", openModal);
   topbar.insertBefore(button, topbar.firstChild);
@@ -235,11 +279,11 @@ function buildModal() {
   header.className = "modal-header";
   const title = document.createElement("span");
   title.className = "modal-title";
-  title.textContent = "Settings";
+  title.textContent = t("settings.title");
   const close = document.createElement("button");
   close.type = "button";
   close.className = "btn btn-ghost";
-  close.textContent = "Close";
+  close.textContent = t("common.close");
   close.addEventListener("click", closeModal);
   header.append(title, close);
 
@@ -247,7 +291,7 @@ function buildModal() {
   body.className = "settings-body";
   const nav = document.createElement("nav");
   nav.className = "settings-nav";
-  nav.setAttribute("aria-label", "Settings sections");
+  nav.setAttribute("aria-label", t("settings.sectionsAria"));
   const pane = document.createElement("div");
   pane.className = "settings-pane";
   body.append(nav, pane);
@@ -273,7 +317,7 @@ function buildModal() {
     true,
   );
 
-  return { overlay, nav, pane };
+  return { overlay, nav, pane, title, close };
 }
 
 function openModal() {
@@ -296,14 +340,16 @@ function renderNav() {
     item.classList.toggle("is-active", section.id === activeSection);
     const name = document.createElement("span");
     name.className = "settings-nav-title";
-    name.textContent = section.title;
+    name.textContent = t(section.title);
     const note = document.createElement("span");
     note.className = "settings-nav-sub";
     // A section that only lives in the other window says so instead of pretending.
     note.textContent =
       section.window && section.window !== windowName()
-        ? `${section.subtitle} · sound panel`
-        : section.subtitle ?? "";
+        ? t("settings.nav.otherWindow", { sub: t(section.subtitle) })
+        : section.subtitle
+          ? t(section.subtitle)
+          : "";
     item.append(name, note);
     item.addEventListener("click", () => {
       activeSection = section.id;
@@ -323,7 +369,7 @@ function renderPane() {
   ui.pane.replaceChildren();
   const heading = document.createElement("h3");
   heading.className = "settings-heading";
-  heading.textContent = section.title;
+  heading.textContent = t(section.title);
   ui.pane.append(heading);
   section.render(ui.pane);
   // Ranges inside a pane (the wallpaper's blur and wash) start painted, not grey.
@@ -333,19 +379,63 @@ function renderPane() {
 
 // --- General -----------------------------------------------------------------
 
-/// The application-wide switches that are not about how the window looks.
+/// The application-wide switches that are not about how the window looks: the
+/// language both windows speak, and whether Windows starts the app.
 function renderGeneral(pane) {
   pane.append(
+    languageRow(),
     switchRow(
-      "Start with Windows",
-      "Launch Kenku when you sign in. The sound panel opens; the DSP window stays in the tray.",
+      t("settings.autostart"),
+      t("settings.autostartHint"),
       Boolean(snapshot?.autostart),
       setAutostart,
     ),
     hint(
-      `The same switch as the tray menu's "Автозагрузка" entry - both read one value from Windows, so Task Manager's Startup tab agrees too.`,
+      t("settings.autostartNote", {
+        trayEntry: t("tray.autostart"),
+      }),
     ),
   );
+}
+
+/// The language picker: every language `src/i18n.js` knows, in its own name.
+///
+/// The stored value is the language id; the backend keeps it in `settings.json`, so
+/// the sound panel and the tray menu follow the same choice.
+function languageRow() {
+  const row = settingRow(t("settings.language"), t("settings.languageHint"));
+  const line = document.createElement("div");
+  line.className = "setting-inline";
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", t("settings.language"));
+  for (const language of LANGUAGES) {
+    const option = document.createElement("option");
+    option.value = language.id;
+    // Never translated: somebody looking for Russian should find "Русский" even
+    // while the window is still in English.
+    option.textContent = language.label;
+    select.append(option);
+  }
+  select.value = currentLanguage();
+  select.addEventListener("change", () => saveLanguage(select.value));
+  line.append(select);
+  row.body.append(line);
+  return row.element;
+}
+
+/// Stores the language and repaints everything in it - this popup, the page around
+/// it, and (through `settings-changed`) the other window with its tray menu.
+async function saveLanguage(language) {
+  try {
+    snapshot = await invoke("set_app_language", { language });
+    await applyLanguage(snapshot.language);
+    renderNav();
+    renderPane();
+  } catch (err) {
+    // Re-read what the file kept and say what went wrong.
+    renderPane();
+    showError(t("settings.languageFailed", { error: err }));
+  }
 }
 
 /// Adds or removes the Windows startup entry. The answer carries the state Windows
@@ -357,24 +447,24 @@ async function setAutostart(enabled) {
   } catch (err) {
     // Re-read what Windows kept and show the error underneath it.
     renderPane();
-    showError(`Could not change the startup entry: ${err}`);
+    showError(t("settings.autostartFailed", { error: err }));
   }
 }
 
 // --- Appearance --------------------------------------------------------------
 
 const THEMES = [
-  { id: "true-dark", label: "True Dark" },
-  { id: "dark", label: "Dark" },
-  { id: "midnight", label: "Midnight" },
-  { id: "light", label: "Light" },
+  { id: "true-dark", label: "theme.trueDark" },
+  { id: "dark", label: "theme.dark" },
+  { id: "midnight", label: "theme.midnight" },
+  { id: "light", label: "theme.light" },
 ];
 
 const ACCENTS = [
-  { id: "indigo", label: "Indigo" },
-  { id: "teal", label: "Teal" },
-  { id: "rose", label: "Rose" },
-  { id: "amber", label: "Amber" },
+  { id: "indigo", label: "accent.indigo" },
+  { id: "teal", label: "accent.teal" },
+  { id: "rose", label: "accent.rose" },
+  { id: "amber", label: "accent.amber" },
 ];
 
 function renderAppearance(pane) {
@@ -388,15 +478,15 @@ function renderAppearance(pane) {
   pane.append(
     presetRow(),
     choiceRow(
-      "Theme",
-      "The base palette. Every colour below can still be overridden on its own.",
+      t("settings.theme"),
+      t("settings.themeHint"),
       THEMES,
       look.theme,
       (theme) => save({ theme }),
     ),
     choiceRow(
-      "Accent",
-      "True Dark is black and white only, so its accent is white.",
+      t("settings.accent"),
+      t("settings.accentHint"),
       ACCENTS,
       look.accent,
       (accent) => save({ accent }),
@@ -406,29 +496,31 @@ function renderAppearance(pane) {
     colourGrid(look, save),
     wallpaperRow(look, save),
     switchRow(
-      "Compact",
-      "Tighter paddings and a shorter title bar.",
+      t("settings.compact"),
+      t("settings.compactHint"),
       Boolean(look.compact),
       (compact) => save({ compact }),
     ),
     hint(
-      `One look for both windows, stored in ${snapshot?.app?.path ?? "settings.json"}. Saving it as a preset keeps it around while you experiment.`,
+      t("settings.appearanceNote", {
+        path: snapshot?.app?.path ?? "settings.json",
+      }),
     ),
   );
 }
 
 /// Saved looks: pick one to switch to it, name one to keep the current one.
 function presetRow() {
-  const row = settingRow("Presets", "A saved look is the whole appearance - colours, wallpaper, density.");
+  const row = settingRow(t("settings.presets"), t("settings.presetsHint"));
   const line = document.createElement("div");
   line.className = "setting-inline";
 
   const names = Object.keys(snapshot?.presets ?? {}).sort();
   const select = document.createElement("select");
-  select.setAttribute("aria-label", "Saved looks");
+  select.setAttribute("aria-label", t("settings.presetsAria"));
   const placeholder = document.createElement("option");
   placeholder.value = "";
-  placeholder.textContent = names.length ? "— saved looks —" : "no saved looks yet";
+  placeholder.textContent = names.length ? t("settings.presetsSaved") : t("settings.presetsNone");
   select.append(placeholder);
   for (const name of names) {
     const option = document.createElement("option");
@@ -440,8 +532,8 @@ function presetRow() {
   const nameInput = document.createElement("input");
   nameInput.type = "text";
   nameInput.className = "text-input";
-  nameInput.placeholder = "name for this look";
-  nameInput.setAttribute("aria-label", "Preset name");
+  nameInput.placeholder = t("settings.presetName");
+  nameInput.setAttribute("aria-label", t("settings.presetNameAria"));
   nameInput.style.width = "150px";
   nameInput.addEventListener("keydown", (event) => {
     if (event.key === "Enter") savePreset(nameInput.value);
@@ -450,13 +542,13 @@ function presetRow() {
   const saveBtn = document.createElement("button");
   saveBtn.type = "button";
   saveBtn.className = "btn";
-  saveBtn.textContent = "Save";
+  saveBtn.textContent = t("common.save");
   saveBtn.addEventListener("click", () => savePreset(nameInput.value));
 
   const deleteBtn = document.createElement("button");
   deleteBtn.type = "button";
   deleteBtn.className = "btn btn-ghost";
-  deleteBtn.textContent = "Delete";
+  deleteBtn.textContent = t("common.delete");
   deleteBtn.disabled = !select.value;
   select.addEventListener("change", () => {
     deleteBtn.disabled = !select.value;
@@ -473,10 +565,7 @@ function presetRow() {
 
 /// One row per colour token, each with the picker and a reset back to the theme.
 function colourGrid(look, save) {
-  const row = settingRow(
-    "Colours",
-    "Pick any of them, or put one back to the theme's own colour with ×. An override always wins over the theme.",
-  );
+  const row = settingRow(t("settings.colours"), t("settings.coloursHint"));
   const overrides = look.colors ?? {};
   const current = computedColors();
 
@@ -488,11 +577,11 @@ function colourGrid(look, save) {
     line.className = "setting-inline";
     const note = document.createElement("span");
     note.className = "setting-hint";
-    note.textContent = `${count} colour override${count === 1 ? "" : "s"} beating the theme.`;
+    note.textContent = tn("settings.coloursOverride", count);
     const resetAll = document.createElement("button");
     resetAll.type = "button";
     resetAll.className = "btn btn-ghost";
-    resetAll.textContent = "Reset all";
+    resetAll.textContent = t("settings.coloursResetAll");
     resetAll.addEventListener("click", () => save({ colors: {} }));
     line.append(note, resetAll);
     row.body.append(line);
@@ -507,7 +596,7 @@ function colourGrid(look, save) {
 
     const name = document.createElement("span");
     name.className = "colour-name";
-    name.textContent = label;
+    name.textContent = t(label);
 
     const input = document.createElement("input");
     input.type = "color";
@@ -527,7 +616,7 @@ function colourGrid(look, save) {
     reset.type = "button";
     reset.className = "colour-reset";
     reset.textContent = "×";
-    reset.title = `Reset ${label.toLowerCase()} to the theme`;
+    reset.title = t("settings.colourResetTitle", { label: t(label).toLowerCase() });
     reset.hidden = overrides[token] == null;
     reset.addEventListener("click", () => {
       const colors = { ...(snapshot?.appearance?.colors ?? {}) };
@@ -586,28 +675,25 @@ function scheduleColourSave(token, value) {
 
 /// The picture behind the window, its blur and how much of a wash covers it.
 function wallpaperRow(look, save) {
-  const row = settingRow(
-    "Background image",
-    "A picture behind both windows. It is copied into Kenku's own folder, so the original can be moved afterwards.",
-  );
+  const row = settingRow(t("settings.wallpaper"), t("settings.wallpaperHint"));
   const line = document.createElement("div");
   line.className = "wallpaper-row";
 
   const thumb = document.createElement("div");
   thumb.className = "wallpaper-thumb";
-  thumb.title = look.wallpaper ?? "no image";
+  thumb.title = look.wallpaper ?? t("settings.wallpaperNone");
   if (look.wallpaper && wallpaperUrl) thumb.style.backgroundImage = `url("${wallpaperUrl}")`;
 
   const pick = document.createElement("button");
   pick.type = "button";
   pick.className = "btn";
-  pick.textContent = look.wallpaper ? "Change…" : "Choose image…";
+  pick.textContent = look.wallpaper ? t("settings.wallpaperChange") : t("settings.wallpaperChoose");
   pick.addEventListener("click", pickWallpaper);
 
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "btn btn-ghost";
-  remove.textContent = "Remove";
+  remove.textContent = t("common.remove");
   remove.hidden = !look.wallpaper;
   remove.addEventListener("click", clearWallpaper);
 
@@ -617,10 +703,10 @@ function wallpaperRow(look, save) {
   if (look.wallpaper) {
     row.body.append(
       fitRow(look, save),
-      sliderRow("Blur", "px", 0, 40, Number(look.wallpaper_blur ?? 0), (value) =>
+      sliderRow(t("settings.blur"), "px", 0, 40, Number(look.wallpaper_blur ?? 0), (value) =>
         save({ wallpaper_blur: value }),
       ),
-      sliderRow("Wash", "%", 0, 85, Number(look.wallpaper_dim ?? 45), (value) =>
+      sliderRow(t("settings.wash"), "%", 0, 85, Number(look.wallpaper_dim ?? 45), (value) =>
         save({ wallpaper_dim: value }),
       ),
     );
@@ -628,7 +714,7 @@ function wallpaperRow(look, save) {
     // that matters there, so the slider is hidden for it.
     if (look.wallpaper_fit !== "tile") {
       row.body.append(
-        sliderRow("Zoom", "%", 100, 200, Number(look.wallpaper_zoom ?? 100), (value) =>
+        sliderRow(t("settings.zoom"), "%", 100, 200, Number(look.wallpaper_zoom ?? 100), (value) =>
           save({ wallpaper_zoom: value }),
         ),
       );
@@ -639,41 +725,41 @@ function wallpaperRow(look, save) {
 
 /// How the picture meets the window - the answer to "my photo does not fill it".
 const FITS = [
-  { id: "cover", label: "Cover · fill the window, crop the rest" },
-  { id: "contain", label: "Contain · show all of it" },
-  { id: "stretch", label: "Stretch · squash it to fit" },
-  { id: "tile", label: "Tile · repeat it at its own size" },
+  { id: "cover", label: "fit.cover" },
+  { id: "contain", label: "fit.contain" },
+  { id: "stretch", label: "fit.stretch" },
+  { id: "tile", label: "fit.tile" },
 ];
 
 /// The nine anchors `background-position` understands, with the names a user expects
 /// ("choose which part of the picture stays in view").
 const POSITIONS = [
-  { id: "center", label: "Center" },
-  { id: "top", label: "Top" },
-  { id: "bottom", label: "Bottom" },
-  { id: "left", label: "Left" },
-  { id: "right", label: "Right" },
-  { id: "top left", label: "Top left" },
-  { id: "top right", label: "Top right" },
-  { id: "bottom left", label: "Bottom left" },
-  { id: "bottom right", label: "Bottom right" },
+  { id: "center", label: "position.center" },
+  { id: "top", label: "position.top" },
+  { id: "bottom", label: "position.bottom" },
+  { id: "left", label: "position.left" },
+  { id: "right", label: "position.right" },
+  { id: "top left", label: "position.topLeft" },
+  { id: "top right", label: "position.topRight" },
+  { id: "bottom left", label: "position.bottomLeft" },
+  { id: "bottom right", label: "position.bottomRight" },
 ];
 
 function fitRow(look, save) {
   const wrap = document.createElement("div");
   wrap.className = "wallpaper-fit";
   wrap.append(
-    wallSelect("Fit", FITS, look.wallpaper_fit ?? "cover", (value) =>
+    wallSelect(t("settings.fit"), FITS, look.wallpaper_fit ?? "cover", (value) =>
       save({ wallpaper_fit: value }),
     ),
-    wallSelect("Position", POSITIONS, look.wallpaper_position ?? "center", (value) =>
+    wallSelect(t("settings.position"), POSITIONS, look.wallpaper_position ?? "center", (value) =>
       save({ wallpaper_position: value }),
     ),
   );
   return wrap;
 }
 
-/// One labelled `<select>` inside the wallpaper block.
+/// One labelled `<select>` inside the wallpaper block. `options[].label` is a key.
 function wallSelect(label, options, value, onChange) {
   const wrap = document.createElement("label");
   wrap.className = "wallpaper-select";
@@ -684,7 +770,7 @@ function wallSelect(label, options, value, onChange) {
   for (const option of options) {
     const item = document.createElement("option");
     item.value = option.id;
-    item.textContent = option.label;
+    item.textContent = t(option.label);
     select.append(item);
   }
   select.value = value;
@@ -724,9 +810,9 @@ function sliderRow(label, unit, min, max, value, onChange) {
   return wrap;
 }
 
-/// A row of chips; with swatch it also draws the accent colour.
 /// A row of chips; with `swatch` it also draws the accent colour. `disabled` greys
 /// them out without removing them - a theme with a fixed accent says so.
+/// `choices[].label` is a key, like everywhere else in this module.
 function choiceRow(title, hintText, choices, current, onChange, swatch = false, disabled = false) {
   const row = settingRow(title, hintText);
   const list = document.createElement("div");
@@ -743,7 +829,7 @@ function choiceRow(title, hintText, choices, current, onChange, swatch = false, 
       dot.dataset.accent = choice.id;
       button.append(dot);
     }
-    button.append(choice.label);
+    button.append(t(choice.label));
     button.addEventListener("click", () => onChange(choice.id));
     list.append(button);
   }
@@ -797,7 +883,7 @@ async function saveAppearance(appearance, { rerender = true } = {}) {
     // that is still under the user's mouse.
     if (rerender) renderPane();
   } catch (err) {
-    showError(`Could not save: ${err}`);
+    showError(t("settings.saveFailed", { error: err }));
   }
 }
 
@@ -866,23 +952,19 @@ function showError(text) {
 function renderBindings(pane) {
   const canEdit = windowName() === "soundboard";
   pane.append(
-    hint(
-      canEdit
-        ? "One combination belongs to one action. Click a field and press the keys; a warning means another program already owns them. Win+Z is left to Windows (it opens the Snap Layouts flyout before any application sees it)."
-        : "Registered by the sound panel, so that window is where they are changed. Listed here for reference.",
-    ),
+    hint(t(canEdit ? "settings.bindingsEditable" : "settings.bindingsReadOnly")),
   );
 
   const bindings = snapshot?.bindings ?? {};
   for (const action of ACTIONS) {
-    const row = settingRow(action.title, action.hint);
+    const row = settingRow(t(action.title), t(action.hint));
     if (canEdit) {
       row.body.append(hotkeyField(action, bindings[action.id]));
     } else {
       const readout = document.createElement("span");
       readout.className = "hotkey-readout";
       readout.classList.toggle("is-empty", !bindings[action.id]);
-      readout.textContent = bindings[action.id] ?? "not set";
+      readout.textContent = bindings[action.id] ?? t("common.notSet");
       row.body.append(readout);
     }
     pane.append(row.element);
@@ -906,12 +988,12 @@ function hotkeyField(action, value) {
   const clear = document.createElement("button");
   clear.type = "button";
   clear.className = "btn btn-ghost btn-icon";
-  clear.title = "Clear";
+  clear.title = t("common.clear");
   clear.textContent = "×";
 
   let listening = false;
   const show = (next) => {
-    text.textContent = next ?? "press a key…";
+    text.textContent = next ?? t("common.pressKey");
     field.classList.toggle("is-set", Boolean(next));
     clear.hidden = !next;
   };
@@ -920,7 +1002,7 @@ function hotkeyField(action, value) {
   const start = () => {
     listening = true;
     field.classList.add("is-listening");
-    text.textContent = "press a key…";
+    text.textContent = t("common.pressKey");
     field.focus();
   };
   const stop = () => {
@@ -958,7 +1040,7 @@ function hotkeyField(action, value) {
     }
     const combo = comboFromEvent(event);
     if (!combo) {
-      showError("That key cannot be used here (" + event.code + ")");
+      showError(t("hotkey.keyUnusable", { code: event.code }));
       return;
     }
     // This field saves on capture, so there is no "Done" step that could explain a
@@ -967,7 +1049,7 @@ function hotkeyField(action, value) {
     if (reserved) {
       stop();
       show(value);
-      showError(reserved);
+      showError(t(reserved));
       return;
     }
     stop();
@@ -1020,7 +1102,7 @@ function renderAbout(pane) {
   const logo = document.createElement("span");
   logo.className = "about-logo";
   logo.setAttribute("role", "img");
-  logo.setAttribute("aria-label", "Kenku logo");
+  logo.setAttribute("aria-label", t("app.logoAria"));
   const titles = document.createElement("div");
   titles.className = "about-titles";
   const name = document.createElement("div");
@@ -1028,7 +1110,9 @@ function renderAbout(pane) {
   name.innerHTML = 'KEN<span class="accent">KU</span>';
   const tagline = document.createElement("p");
   tagline.className = "about-tagline";
-  tagline.textContent = app.tagline ?? "";
+  // The tagline is translated like everything else, with the value Rust knows as
+  // the fallback for a language that has not written one yet.
+  tagline.textContent = t("about.tagline") || (app.tagline ?? "");
   titles.append(name, tagline);
   head.append(logo, titles);
   card.append(head);
@@ -1036,10 +1120,10 @@ function renderAbout(pane) {
   const list = document.createElement("dl");
   list.className = "about-list";
   const rows = [
-    ["Version", app.version],
-    ["Author", app.author],
-    ["This window", app.window === "soundboard" ? "Soundboard" : "DSP"],
-    ["Settings file", app.path],
+    [t("about.version"), app.version],
+    [t("about.author"), app.author],
+    [t("about.window"), app.window === "soundboard" ? t("about.windowPanel") : t("about.windowDsp")],
+    [t("about.settingsFile"), app.path],
   ];
   for (const [key, value] of rows) {
     if (!value) continue;
@@ -1051,11 +1135,6 @@ function renderAbout(pane) {
   }
   card.append(list);
 
-  pane.append(
-    card,
-    hint(
-      "Two windows, one product: the DSP window shapes the voice, the sound panel plays the sounds, and the settings above belong to both.",
-    ),
-  );
+  pane.append(card, hint(t("about.note")));
 }
 

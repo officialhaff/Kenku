@@ -255,6 +255,9 @@ pub fn run() {
             // switch and the menu entry are two views of one registry value.
             app_settings::watch(app.handle(), |handle| {
                 tray::sync_autostart(handle);
+                // The menu says "Start with Windows" or "Автозагрузка" depending on
+                // the language the file was just re-read in.
+                tray::retranslate(handle);
                 // A new theme repaints the window's own background as well.
                 app_settings::paint_window_background(handle);
             });
@@ -340,6 +343,7 @@ pub fn run() {
             save_routing,
             app_settings::app_settings_snapshot,
             app_settings::set_app_appearance,
+            app_settings::set_app_language,
             app_settings::set_app_autostart,
             app_settings::save_app_preset,
             app_settings::apply_app_preset,

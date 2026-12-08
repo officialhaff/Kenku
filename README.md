@@ -246,10 +246,12 @@ windows are two tabs of one product); a section may be tied to one side, and the
 extra hotkeys are the sound panel's, because that process is the one that registers
 them.
 
-* **General** - one switch, `Start with Windows`: it adds or removes the
+* **General** - the **language** of the whole application (see
+  [Language](#language-i18n) below) and one switch, `Start with Windows`: it adds or
+  removes the
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value that launches
   `kenku.exe` at sign-in. It is the same state as the tray menu's
-  `Автозагрузка` entry (README below): both read the registry, and flipping either
+  autostart entry (README below): both read the registry, and flipping either
   one broadcasts the change so the other window repaints. Task Manager's Startup
   tab also lists the value, and disabling it there is reflected here because the
   registry - not the settings file - is the source of truth.
@@ -311,6 +313,59 @@ A setting that needs no Rust change at all (a pure-CSS theme, say) still goes th
 this file - that is the point: one place to look, one place to decide what each
 window shows.
 
+## Language (i18n)
+
+The UI speaks English and Russian, and the language is a setting like any other:
+`language` in `settings.json` (`Settings → General`). Both windows start in it, the
+other window follows a change without a restart (the same broadcast that carries the
+colours), and the tray menu repaints its two sentences from the same value.
+
+Everything user-visible is a **key**, never a sentence in the code:
+
+* `src/locales/en.js` - the reference language. Every key exists here, so this file
+  is also the list of everything the application can say.
+* `src/locales/ru.js` - the same keys, the same order.
+* `src/i18n.js` - the runtime: `t("dsp.title")` for one line, `tn("sound.count", n)`
+  for anything countable, `tOptional(key)` where Rust has a fallback of its own (an
+  effect's name, for instance - the catalog comes from `audio/effects.rs`, and a
+  language that has not translated an effect yet keeps showing its own label).
+  Static markup carries `data-i18n="key"` (text), `data-i18n-html` (a hint with `<b>`
+  in it), `data-i18n-title` / `data-i18n-placeholder` / `data-i18n-aria-label`
+  (attributes), plus `data-i18n-params='{"max":10}'` when the key has
+  `{placeholders}`. `translateDom()` walks the document once per change.
+
+Details that are easy to get wrong and are handled here:
+
+* **Plurals** are objects, not `if (n === 1)`: `"sound.count": { "one": "{n} sound",
+  "other": "{n} sounds" }` read through `Intl.PluralRules`, which is why Russian can
+  add `few` and `many` (`1 звук`, `2 звука`, `5 звуков`) while English keeps two forms.
+* **Missing keys fall back to English** rather than to a blank element, and a string
+  that is not a key comes back unchanged - that is how an error the backend wrote
+  reaches the status line as itself.
+* **Dates and numbers** follow the selected language (`locale()` feeds
+  `toLocaleDateString`), not the Windows locale, so a Russian window writes Russian
+  dates on an English PC.
+* **The backend has three kinds of text of its own**: the tray menu, the native file
+  dialogs (`rfd`) and error strings. The first two come from `app_settings::tr`
+  (a three-line table next to `LANGUAGES`); the error strings are English on purpose,
+  because they are diagnostics - translating them would mean a second i18n stack in
+  Rust for two dozen lines nobody reads twice.
+
+Adding a language is three steps and no code:
+
+1. copy `src/locales/en.js` to `src/locales/<id>.js` and translate the values;
+2. add `{ id, label }` to `LANGUAGES` in `src/i18n.js` (`label` is the language's own
+   name - somebody looking for Russian should find "Русский");
+3. add the id to `LANGUAGES` in `src-tauri/src/app_settings.rs` (that file validates
+   `settings.json`, so the backend has to accept the value too).
+
+`npm run i18n:check` (`scripts/check-i18n.mjs`) then verifies the whole thing without
+a browser: every language has every key, the `{placeholders}` match, plural forms are
+not missing, the markup and the scripts only name keys that exist, no key is unused -
+and no `data-i18n` asks for a key with placeholders without saying what to put there.
+It is deliberately dependency-free and scans the sources with regular expressions,
+which is enough because a key is always a plain string.
+
 ## Layout
 
 | Path | Contents |
@@ -338,6 +393,9 @@ window shows.
 | `src-tauri/src/window_hook.rs` | Win32 window-procedure hook that turns a minimize into a fade-out (both windows) |
 | `src-tauri/src/titlebar.rs` | the window's own title bar: the three buttons, dragging, the Snap Layouts flyout (`src/titlebar.js` builds the bar) |
 | `src/` | vanilla HTML/CSS/JS UI (`index.html` = DSP, `soundboard.html` = panel) |
+| `src/i18n.js` | the translation runtime both windows import: `t` / `tn` / `tOptional`, `data-i18n*` markup, the live switch |
+| `src/locales/en.js`, `src/locales/ru.js` | one file per language: every key, the plural forms, nothing else |
+| `scripts/check-i18n.mjs` | `npm run i18n:check`: key parity, placeholders, leftovers, markup that names a key |
 | `scripts/audio-endpoints.ps1` | prints every WASAPI endpoint Windows knows - enabled, disabled, unplugged - with its channel layout |
 | `app-icon.svg` | the square source `npm run tauri icon app-icon.svg` turns into the whole `src-tauri/icons` set |
 
@@ -436,10 +494,13 @@ window shows.
   menu is the two halves of the product plus the way out - `DSP` (this window; a
   double click on the icon does the same), `Soundboard` (the panel: started if it is
   not up, then brought forward, and this window steps aside exactly as the tab
-  does), `Автозагрузка` (a tick that adds or removes the Windows startup entry -
-  the same state as the General tab's switch) and `Закрыть приложение`, the one
-  entry that really quits - it shuts the VST
-  host down cleanly on the way out. The transport is deliberately *not* in the menu:
+  does), the startup tick (it adds or removes the Windows startup entry -
+  the same state as the General tab's switch) and the entry that really quits - it
+  shuts the VST
+  host down cleanly on the way out. The two sentences among them are translated
+  (`Автозагрузка` and `Закрыть приложение` in Russian, `Start with Windows` and
+  `Quit Kenku` in English) and follow the language the settings file names, the
+  moment it changes. The transport is deliberately *not* in the menu:
   Start/Stop belong next to the device pickers they use.
   Quitting closes the window first and lets the app exit when the last window is
   gone: an immediate `app.exit()` kills the loop before WebView2 has destroyed

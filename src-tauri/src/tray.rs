@@ -19,6 +19,7 @@ use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, Predefin
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, Wry};
 
+use crate::app_settings::{self, tr};
 use crate::autostart;
 use crate::window_fade;
 
@@ -46,9 +47,40 @@ pub struct Tray;
 /// switch in either window) can repaint the menu without rebuilding it.
 pub struct AutostartEntry(pub CheckMenuItem<Wry>);
 
+/// The two entries whose text is a sentence rather than a name (`DSP` and
+/// `Soundboard` stay as they are). Kept so [`retranslate`] can follow a language
+/// change without tearing the menu down and building it again.
+pub struct TrayMenu {
+    autostart: CheckMenuItem<Wry>,
+    quit: MenuItem<Wry>,
+}
+
+/// The language `settings.json` says the application speaks.
+fn language(app: &AppHandle) -> String {
+    app.try_state::<app_settings::Settings>()
+        .map(|state| state.language())
+        .unwrap_or_else(|| app_settings::DEFAULT_LANGUAGE.to_string())
+}
+
+/// The text of the startup entry, in `language`.
+fn autostart_text(language: &str) -> &'static str {
+    tr(language, "Start with Windows", "Автозагрузка")
+}
+
+/// The text of the entry that really quits, in `language`.
+fn quit_text(language: &str) -> &'static str {
+    tr(language, "Quit Kenku", "Закрыть приложение")
+}
+
 /// Builds the tray icon and its menu. Call from `Builder::setup`, where the
 /// icons from `tauri.conf.json` are already available.
 pub fn setup(app: &App) -> tauri::Result<()> {
+    // The language the windows come up in: the tray is drawn before any page is.
+    let language = app
+        .try_state::<app_settings::Settings>()
+        .map(|state| state.language())
+        .unwrap_or_else(|| app_settings::DEFAULT_LANGUAGE.to_string());
+
     let dsp = MenuItem::with_id(app, ITEM_DSP, "DSP", true, None::<&str>)?;
     let soundboard = MenuItem::with_id(app, ITEM_SOUNDBOARD, "Soundboard", true, None::<&str>)?;
     let before_autostart = PredefinedMenuItem::separator(app)?;
@@ -57,13 +89,13 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     let autostart_item = CheckMenuItem::with_id(
         app,
         ITEM_AUTOSTART,
-        "Автозагрузка",
+        autostart_text(&language),
         true,
         autostart::is_enabled(),
         None::<&str>,
     )?;
     let before_quit = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, ITEM_QUIT, "Закрыть приложение", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, ITEM_QUIT, quit_text(&language), true, None::<&str>)?;
 
     let items: [&dyn IsMenuItem<Wry>; 6] = [
         &dsp,
@@ -101,9 +133,27 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     }
 
     builder.build(app)?;
+    // The menu items are handles: the tick keeps one, the retranslation keeps another.
+    app.manage(TrayMenu {
+        autostart: autostart_item.clone(),
+        quit: quit.clone(),
+    });
     app.manage(AutostartEntry(autostart_item));
     app.manage(Tray);
     Ok(())
+}
+
+/// Repaints the menu text after the language changed in either window.
+///
+/// Called from the settings watcher (`lib.rs`), which runs in the process that owns
+/// the tray - the panel has none, so this is a no-op there.
+pub fn retranslate(app: &AppHandle) {
+    let Some(menu) = app.try_state::<TrayMenu>() else {
+        return;
+    };
+    let language = language(app);
+    let _ = menu.autostart.set_text(autostart_text(&language));
+    let _ = menu.quit.set_text(quit_text(&language));
 }
 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {

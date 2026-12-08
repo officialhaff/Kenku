@@ -75,11 +75,24 @@ fn routing_now(state: State<'_, Soundboard>) -> routing::Routing {
     state.routing()
 }
 
+/// The language `settings.json` says both windows speak - the native dialogs below
+/// are drawn by Windows and take their titles from the backend's table.
+fn dialog_language(app: &tauri::AppHandle) -> String {
+    app.try_state::<app_settings::Settings>()
+        .map(|state| state.language())
+        .unwrap_or_else(|| app_settings::DEFAULT_LANGUAGE.to_string())
+}
+
 #[tauri::command]
-async fn pick_folder() -> Option<String> {
-    tauri::async_runtime::spawn_blocking(|| {
+async fn pick_folder(app: tauri::AppHandle) -> Option<String> {
+    let language = dialog_language(&app);
+    tauri::async_runtime::spawn_blocking(move || {
         rfd::FileDialog::new()
-            .set_title("Select a folder with sounds")
+            .set_title(app_settings::tr(
+                &language,
+                "Select a folder with sounds",
+                "Выберите папку со звуками",
+            ))
             .pick_folder()
             .map(|path| path.to_string_lossy().into_owned())
     })
@@ -91,12 +104,13 @@ async fn pick_folder() -> Option<String> {
 /// Native multi-select picker for individual sounds - the main way to fill the
 /// library. An empty answer means the user cancelled, and the panel keeps its list.
 #[tauri::command]
-async fn pick_sounds() -> Vec<String> {
-    tauri::async_runtime::spawn_blocking(|| {
+async fn pick_sounds(app: tauri::AppHandle) -> Vec<String> {
+    let language = dialog_language(&app);
+    tauri::async_runtime::spawn_blocking(move || {
         rfd::FileDialog::new()
-            .set_title("Add sounds")
+            .set_title(app_settings::tr(&language, "Add sounds", "Добавить звуки"))
             .add_filter(
-                "Audio",
+                app_settings::tr(&language, "Audio", "Аудио"),
                 &[
                     "mp3", "wav", "flac", "ogg", "oga", "m4a", "mp4", "aac", "aif", "aiff",
                 ],
@@ -393,6 +407,7 @@ fn main() {
             scan_folder,
             app_settings::app_settings_snapshot,
             app_settings::set_app_appearance,
+            app_settings::set_app_language,
             app_settings::set_app_autostart,
             app_settings::save_app_preset,
             app_settings::apply_app_preset,

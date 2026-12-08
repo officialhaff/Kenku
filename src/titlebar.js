@@ -12,6 +12,11 @@
 
 const { invoke } = window.__TAURI__.core;
 
+// The button labels are translated (`src/i18n.js`): the bar is drawn before the
+// language file has loaded, so they are painted by `relabel()` - at startup and
+// again whenever the language changes.
+import { t } from "./i18n.js";
+
 /// The glyphs are drawn, not typed: 1px strokes on a 10x10 grid, the same weight
 /// Windows uses at 100 % scaling. `currentColor` lets the theme colour them.
 const ICONS = {
@@ -44,24 +49,43 @@ export function initTitlebar() {
   const controls = document.createElement("div");
   controls.className = "window-controls";
   controls.setAttribute("role", "group");
-  controls.setAttribute("aria-label", "Window");
   controls.innerHTML = `
-    <button class="win-btn" type="button" data-win="minimize" title="Minimize to tray" aria-label="Minimize to tray">${ICONS.minimize}</button>
-    <button class="win-btn" type="button" data-win="maximize" title="Maximize" aria-label="Maximize">${ICONS.maximize}</button>
-    <button class="win-btn is-close" type="button" data-win="close" title="Close to tray" aria-label="Close to tray">${ICONS.close}</button>
+    <button class="win-btn" type="button" data-win="minimize">${ICONS.minimize}</button>
+    <button class="win-btn" type="button" data-win="maximize">${ICONS.maximize}</button>
+    <button class="win-btn is-close" type="button" data-win="close">${ICONS.close}</button>
   `;
   bar.append(controls);
 
   const maxBtn = controls.querySelector('[data-win="maximize"]');
-
   /// One source of truth for the glyph: the square means "maximize", the two
   /// overlapping frames mean "restore".
-  function setMaximized(maximized) {
-    controls.dataset.maximized = String(Boolean(maximized));
-    const label = maximized ? "Restore" : "Maximize";
+  let maximizedNow = false;
+
+  /// Paints every label of the bar in the current language. Titles and aria-labels
+  /// are set together: the glyphs carry no text of their own.
+  function relabel() {
+    controls.setAttribute("aria-label", t("win.group"));
+    for (const [action, key] of [
+      ["minimize", "win.minimize"],
+      ["close", "win.close"],
+    ]) {
+      const button = controls.querySelector(`[data-win="${action}"]`);
+      button.title = t(key);
+      button.setAttribute("aria-label", t(key));
+    }
+    const label = t(maximizedNow ? "win.restore" : "win.maximize");
     maxBtn.title = label;
     maxBtn.setAttribute("aria-label", label);
   }
+
+  function setMaximized(maximized) {
+    maximizedNow = Boolean(maximized);
+    controls.dataset.maximized = String(maximizedNow);
+    relabel();
+  }
+
+  window.addEventListener("i18n:changed", relabel);
+  relabel();
 
   const syncMaximized = () =>
     invoke("window_is_maximized").then(setMaximized).catch(logError);

@@ -8,7 +8,7 @@
     <meta charset="UTF-8" />
     <link rel="stylesheet" href="styles.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>kenku — soundboard</title>
+    <title data-i18n="app.titlePanel">kenku — soundboard</title>
     <script type="module" src="/soundboard.js" defer></script>
   </head>
 
@@ -16,17 +16,24 @@
     <header class="topbar">
       <div class="brand">
         <!-- Same mark as the DSP window: one file, painted with `--brand`. -->
-        <span class="brand-logo" role="img" aria-label="Kenku logo"></span>
+        <span class="brand-logo" role="img" data-i18n-aria-label="app.logoAria"></span>
         <span class="brand-text">
           <span class="brand-name">KEN<span class="accent">KU</span></span>
-          <span class="brand-sub">soundboard</span>
+          <span class="brand-sub" data-i18n="app.brandSubPanel">soundboard</span>
         </span>
       </div>
 
       <!-- Same two tabs as the DSP window, with the roles swapped. -->
-      <nav class="tabs" aria-label="Panels">
-        <button class="tab" id="tab-dsp" title="Bring the DSP window back">DSP</button>
-        <button class="tab is-active" id="tab-soundboard" aria-current="page">
+      <nav class="tabs" data-i18n-aria-label="app.panelsAria">
+        <button class="tab" id="tab-dsp" data-i18n-title="app.backToDspTitle" data-i18n="app.tabDsp">
+          DSP
+        </button>
+        <button
+          class="tab is-active"
+          id="tab-soundboard"
+          aria-current="page"
+          data-i18n="app.tabSoundboard"
+        >
           Soundboard
         </button>
       </nav>
@@ -35,11 +42,23 @@
         <!-- Mini-player: sits left of the status line. The tile click selects the
              track, these three buttons drive it. -->
         <div class="player" id="player">
-          <button id="prev-btn" class="btn btn-ghost btn-icon" title="Previous sound">⏮</button>
-          <button id="play-btn" class="btn btn-ghost btn-icon" title="Play / pause">▶</button>
-          <button id="next-btn" class="btn btn-ghost btn-icon" title="Next sound">⏭</button>
+          <button
+            id="prev-btn"
+            class="btn btn-ghost btn-icon"
+            data-i18n-title="sound.previous"
+          >
+            ⏮
+          </button>
+          <button id="play-btn" class="btn btn-ghost btn-icon" data-i18n-title="sound.playPause">
+            ▶
+          </button>
+          <button id="next-btn" class="btn btn-ghost btn-icon" data-i18n-title="sound.next">
+            ⏭
+          </button>
           <div class="player-track">
-            <span class="player-name" id="player-name">nothing selected</span>
+            <span class="player-name" id="player-name" data-i18n="sound.nothingSelected">
+              nothing selected
+            </span>
             <div class="player-line">
               <input
                 id="seek"
@@ -49,19 +68,21 @@
                 max="1000"
                 step="1"
                 value="0"
-                aria-label="Track position"
+                data-i18n-aria-label="sound.positionAria"
               />
               <span class="player-time" id="player-time">0:00</span>
             </div>
           </div>
         </div>
 
-        <button id="stop-btn" class="btn" title="Stop the track">Stop</button>
+        <button id="stop-btn" class="btn" data-i18n-title="sound.stopTitle" data-i18n="common.stop">
+          Stop
+        </button>
 
         <!-- The transport status stays on the far right. -->
-        <div class="status" title="Sound panel status">
+        <div class="status" data-i18n-title="panel.statusTitle">
           <span id="status-dot" class="status-dot"></span>
-          <span id="status-text">starting…</span>
+          <span id="status-text" data-i18n="common.starting">starting…</span>
         </div>
       </div>
     </header>
@@ -70,15 +91,18 @@
       <div class="main-column">
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">Library</h2>
-            <span class="preset-count" id="library-count">no sounds</span>
+            <h2 class="card-title" data-i18n="panel.library">Library</h2>
+            <span class="preset-count" id="library-count" data-i18n="sound.countNone">
+              no sounds
+            </span>
           </div>
 
           <div class="vst-load">
             <button
               id="browse-btn"
               class="btn btn-primary"
-              title="Add individual sound files (multi-select)"
+              data-i18n-title="panel.browseTitle"
+              data-i18n="common.browse"
             >
               Browse…
             </button>
@@ -93,7 +117,8 @@
             <button
               id="scan-btn"
               class="btn"
-              title="Add every sound in this folder (asks for one when the field is empty)"
+              data-i18n-title="panel.addFolderTitle"
+              data-i18n="panel.addFolder"
             >
               Add folder
             </button>
@@ -103,14 +128,14 @@
             id="search"
             class="text-input"
             type="search"
-            placeholder="Filter by name or folder…"
+            data-i18n-placeholder="panel.filter"
             autocomplete="off"
             spellcheck="false"
           />
 
           <div class="sound-grid" id="sound-grid"></div>
 
-          <p class="field-hint">
+          <p class="field-hint" data-i18n-html="panel.libraryHint">
             <b>Browse…</b> adds the files you pick and remembers them; <b>Add folder</b>
             takes every sound in the folder. Click a tile to play it into the cable - it
             is decoded on first use - and <b>×</b> removes it from the list.
@@ -121,23 +146,27 @@
       <aside class="side-column">
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">Audio</h2>
+            <h2 class="card-title" data-i18n="stats.audio">Audio</h2>
           </div>
 
           <label class="field">
-            <span class="field-label">Virtual output · cable</span>
+            <span class="field-label" data-i18n="panel.cable">Virtual output · cable</span>
             <select id="cable-device"></select>
             <span class="field-hint" id="cable-hint"></span>
           </label>
 
           <label class="field">
-            <span class="field-label">Monitor · hear the sounds yourself</span>
+            <span class="field-label" data-i18n="panel.monitor">
+              Monitor · hear the sounds yourself
+            </span>
             <select id="monitor-device"></select>
           </label>
 
           <label class="field">
             <span class="field-head">
-              <span class="field-label">Sounds · what the others hear (cable)</span>
+              <span class="field-label" data-i18n="panel.master">
+                Sounds · what the others hear (cable)
+              </span>
               <span class="value" id="master-value">50%</span>
             </span>
             <input id="master" class="slider" type="range" min="0" max="150" step="1" value="50" />
@@ -147,7 +176,9 @@
                cable (what the others hear) and quiet in the headphones. -->
           <label class="field">
             <span class="field-head">
-              <span class="field-label">Headphones · only you hear this</span>
+              <span class="field-label" data-i18n="panel.headphones">
+                Headphones · only you hear this
+              </span>
               <span class="value" id="monitor-gain-value">50%</span>
             </span>
             <input
@@ -164,7 +195,8 @@
           <button
             id="apply-btn"
             class="btn"
-            title="Re-open the streams (picking a device already applies it; this is for a device that came back)"
+            data-i18n-title="panel.reopenTitle"
+            data-i18n="panel.reopen"
           >
             Reopen devices
           </button>
@@ -172,24 +204,26 @@
 
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">Microphone</h2>
-            <span class="status" title="Microphone passthrough">
+            <h2 class="card-title" data-i18n="mic.title">Microphone</h2>
+            <span class="status" data-i18n-title="mic.passthroughTitle">
               <span id="mic-dot" class="status-dot"></span>
-              <span id="mic-state">off</span>
+              <span id="mic-state" data-i18n="common.off">off</span>
             </span>
           </div>
 
           <div class="monitor-switch">
-            <label class="switch" title="Capture the microphone here and mix it into the cable">
+            <label class="switch" data-i18n-title="mic.passthroughTitle">
               <input type="checkbox" id="passthrough-enabled" />
               <span class="switch-track"></span>
-              <span class="switch-label">Mic through the panel</span>
+              <span class="switch-label" data-i18n="mic.passthrough">
+                Mic through the panel
+              </span>
             </label>
-            <span class="value off" id="passthrough-value">off</span>
+            <span class="value off" id="passthrough-value" data-i18n="common.off">off</span>
           </div>
 
           <label class="field">
-            <span class="field-label">Microphone</span>
+            <span class="field-label" data-i18n="mic.device">Microphone</span>
             <select id="mic-device"></select>
           </label>
 
@@ -198,14 +232,24 @@
                with the raw mapping the voice would only be heard on one side of the
                cable. Only shown for a microphone with more than one channel. -->
           <label class="field" id="mic-channels-field" hidden>
-            <span class="field-label">Input channels · mono source</span>
+            <span class="field-label" data-i18n="routing.channels">
+              Input channels · mono source
+            </span>
             <select id="mic-channels">
-              <option value="stereo" selected>Stereo · as the device sends it</option>
-              <option value="left">Mono · channel 1 (left) → both sides</option>
-              <option value="right">Mono · channel 2 (right) → both sides</option>
-              <option value="mix">Mono · channels 1+2 mixed</option>
+              <option value="stereo" selected data-i18n="routing.channelsStereo">
+                Stereo · as the device sends it
+              </option>
+              <option value="left" data-i18n="routing.channelsLeft">
+                Mono · channel 1 (left) → both sides
+              </option>
+              <option value="right" data-i18n="routing.channelsRight">
+                Mono · channel 2 (right) → both sides
+              </option>
+              <option value="mix" data-i18n="routing.channelsMix">
+                Mono · channels 1+2 mixed
+              </option>
             </select>
-            <span class="field-hint">
+            <span class="field-hint" data-i18n="routing.channelsHint">
               Only needed when your voice is heard on one side: pick the channel the
               microphone arrives on and it is copied to both.
             </span>
@@ -213,13 +257,13 @@
 
           <label class="field">
             <span class="field-head">
-              <span class="field-label">Mic level</span>
+              <span class="field-label" data-i18n="mic.level">Mic level</span>
               <span class="value" id="mic-gain-value">100%</span>
             </span>
             <input id="mic-gain" class="slider" type="range" min="0" max="200" step="1" value="100" />
           </label>
 
-          <p class="field-hint" id="mic-hint">
+          <p class="field-hint" id="mic-hint" data-i18n="mic.hint">
             Use either this or the DSP window for the microphone, not both - two voices in
             the cable arrive out of sync. While passthrough is on, stop the DSP pipeline
             (or leave its monitor off) so the other side hears one voice.
@@ -228,19 +272,32 @@
 
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">Latency</h2>
+            <h2 class="card-title" data-i18n="panel.latency">Latency</h2>
           </div>
 
-          <div class="stat-row"><span>Stream</span><span id="stream-value">—</span></div>
-          <div class="stat-row"><span>Period</span><span id="period-value">—</span></div>
-          <div class="stat-row"><span>Measured</span><span id="latency-value">—</span></div>
-          <div class="stat-row"><span>Playing</span><span id="voices-value">0</span></div>
+          <div class="stat-row">
+            <span data-i18n="panel.stream">Stream</span><span id="stream-value">—</span>
+          </div>
+          <div class="stat-row">
+            <span data-i18n="panel.period">Period</span><span id="period-value">—</span>
+          </div>
+          <div class="stat-row">
+            <span data-i18n="panel.measured">Measured</span><span id="latency-value">—</span>
+          </div>
+          <div class="stat-row">
+            <span data-i18n="panel.playing">Playing</span><span id="voices-value">0</span>
+          </div>
 
-          <button id="measure-btn" class="btn" title="Play a short click and listen for it on the cable">
+          <button
+            id="measure-btn"
+            class="btn"
+            data-i18n-title="panel.measureTitle"
+            data-i18n="panel.measure"
+          >
             Measure latency
           </button>
 
-          <p class="field-hint" id="latency-hint">
+          <p class="field-hint" id="latency-hint" data-i18n="panel.latencyHint">
             The round trip is measured through the cable itself: a short tone is written,
             the cable's recording side listens for it, and the median of 7 tries is shown.
             The cable driver's own buffer is usually the biggest part of that number.
@@ -255,11 +312,11 @@
     <div id="hotkey-modal" class="modal-overlay hidden">
       <div class="modal is-narrow">
         <div class="modal-header">
-          <span class="modal-title" id="hotkey-title">Hotkey</span>
-          <button id="hotkey-close" class="btn btn-ghost">Close</button>
+          <span class="modal-title" id="hotkey-title" data-i18n="hotkey.title">Hotkey</span>
+          <button id="hotkey-close" class="btn btn-ghost" data-i18n="common.close">Close</button>
         </div>
 
-        <p class="field-hint">
+        <p class="field-hint" data-i18n="hotkey.hint">
           Press the combination you want. Letters and digits need Ctrl, Alt or Shift;
           F-keys and the numpad work on their own. Escape closes this window.
         </p>
@@ -276,7 +333,7 @@
           class="hotkey-capture"
           tabindex="0"
           role="button"
-          aria-label="Press the hotkey"
+          data-i18n-aria-label="hotkey.captureAria"
         >
           press a key…
         </div>
@@ -284,8 +341,8 @@
         <p class="field-hint warn" id="hotkey-error"></p>
 
         <div class="modal-actions">
-          <button id="hotkey-clear" class="btn btn-ghost">Clear</button>
-          <button id="hotkey-save" class="btn btn-primary">Done</button>
+          <button id="hotkey-clear" class="btn btn-ghost" data-i18n="common.clear">Clear</button>
+          <button id="hotkey-save" class="btn btn-primary" data-i18n="common.done">Done</button>
         </div>
       </div>
     </div>

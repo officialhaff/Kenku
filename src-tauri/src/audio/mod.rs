@@ -361,11 +361,23 @@ pub async fn delete_preset(name: String) -> Result<(), String> {
 }
 
 /// Opens a native folder picker and returns the selected path.
+///
+/// The dialog is drawn by Windows, so its title comes from the backend's small
+/// translation table (`app_settings::tr`) rather than from a locale file.
 #[tauri::command]
-pub async fn pick_folder() -> Option<String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn pick_folder(app: tauri::AppHandle) -> Option<String> {
+    use tauri::Manager;
+    let language = app
+        .try_state::<crate::app_settings::Settings>()
+        .map(|state| state.language())
+        .unwrap_or_else(|| crate::app_settings::DEFAULT_LANGUAGE.to_string());
+    tauri::async_runtime::spawn_blocking(move || {
         rfd::FileDialog::new()
-            .set_title("Select VST plugins folder")
+            .set_title(crate::app_settings::tr(
+                &language,
+                "Select VST plugins folder",
+                "Выберите папку с плагинами VST",
+            ))
             .pick_folder()
             .map(|p| p.to_string_lossy().into_owned())
     })

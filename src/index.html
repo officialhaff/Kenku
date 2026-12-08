@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <link rel="stylesheet" href="styles.css" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Kenku — Voice Changer</title>
+    <title data-i18n="app.titleDsp">Kenku — Voice Changer</title>
     <script type="module" src="/main.js" defer></script>
   </head>
 
@@ -13,43 +13,46 @@
       <div class="brand">
         <!-- Painted from `assets/logo.svg` as a mask, so it takes `--brand` (the
              "logo" colour in Appearance) instead of a per-theme bitmap. -->
-        <span class="brand-logo" role="img" aria-label="Kenku logo"></span>
+        <span class="brand-logo" role="img" data-i18n-aria-label="app.logoAria"></span>
         <!-- Wordmark and subtitle keep their shared baseline; this box is what
              the mark is centred against. -->
         <span class="brand-text">
           <span class="brand-name">KEN<span class="accent">KU</span></span>
-          <span class="brand-sub">real-time voice changer</span>
+          <span class="brand-sub" data-i18n="app.brandSub">real-time voice changer</span>
         </span>
       </div>
 
       <!-- The two halves of the product. "DSP" is this window; "Soundboard"
            opens the sound panel, which is a separate process with its own
            window (`kenku-soundboard.exe`) and its own audio streams. -->
-      <nav class="tabs" aria-label="Panels">
-        <button class="tab is-active" id="tab-dsp" aria-current="page">DSP</button>
+      <nav class="tabs" data-i18n-aria-label="app.panelsAria">
+        <button class="tab is-active" id="tab-dsp" aria-current="page" data-i18n="app.tabDsp">
+          DSP
+        </button>
         <button
           class="tab"
           id="tab-soundboard"
-          title="Open the sound panel (a separate window)"
+          data-i18n-title="app.openPanelTitle"
+          data-i18n="app.tabSoundboard"
         >
           Soundboard
         </button>
       </nav>
 
       <div class="topbar-actions">
-        <div class="status" title="Pipeline status">
+        <div class="status" data-i18n-title="dsp.statusTitle">
           <span id="status-dot" class="status-dot"></span>
-          <span id="status-text">stopped</span>
+          <span id="status-text" data-i18n="common.stopped">stopped</span>
         </div>
         <button
           id="refresh-btn"
           class="btn btn-ghost btn-icon"
-          title="Reload the device list"
+          data-i18n-title="dsp.reloadDevices"
         >
           ⟳
         </button>
-        <button id="stop-btn" class="btn" disabled>Stop</button>
-        <button id="start-btn" class="btn btn-primary">Start</button>
+        <button id="stop-btn" class="btn" disabled data-i18n="common.stop">Stop</button>
+        <button id="start-btn" class="btn btn-primary" data-i18n="common.start">Start</button>
       </div>
     </header>
 
@@ -57,38 +60,40 @@
       <div class="main-column">
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">Audio routing</h2>
+            <h2 class="card-title" data-i18n="routing.title">Audio routing</h2>
           </div>
 
           <div class="field">
-            <label class="field-label" for="input-device">Input · microphone</label>
+            <label class="field-label" for="input-device" data-i18n="routing.input">
+              Input · microphone
+            </label>
             <select id="input-device"></select>
             <!-- "Mic test": a level bar that only the switch arms. While it is
                  off nothing measures the microphone (no preview stream, no
                  recording LED, no blinking bar) - which is what most of the
                  time is wanted. -->
             <div class="mic-test">
-              <label class="switch" title="Show the microphone level (opens the microphone while on)">
+              <label class="switch" data-i18n-title="mic.testTitle">
                 <input type="checkbox" id="mic-test-enabled" />
                 <span class="switch-track"></span>
-                <span class="switch-label">Mic test</span>
+                <span class="switch-label" data-i18n="mic.test">Mic test</span>
               </label>
               <div
                 class="mic-meter is-off"
                 id="mic-meter"
                 role="meter"
-                aria-label="Microphone level"
+                data-i18n-aria-label="mic.levelAria"
                 aria-valuemin="0"
                 aria-valuemax="100"
                 aria-valuenow="0"
                 aria-valuetext="off"
-                title="Turn the microphone test on to see its level"
+                data-i18n-title="mic.meterOffTitle"
               >
                 <div class="mic-meter-track">
                   <div class="mic-meter-fill" id="mic-meter-fill"></div>
                   <span class="mic-meter-peak" id="mic-meter-peak"></span>
                 </div>
-                <span class="mic-meter-label" id="mic-meter-label">off</span>
+                <span class="mic-meter-label" id="mic-meter-label" data-i18n="common.off">off</span>
               </div>
             </div>
           </div>
@@ -97,21 +102,33 @@
                the voice would reach Discord only from the left side. The picker
                only appears for devices that report more than one channel. -->
           <label class="field" id="input-channels-field" hidden>
-            <span class="field-label">Input channels · mono source</span>
+            <span class="field-label" data-i18n="routing.channels">
+              Input channels · mono source
+            </span>
             <select id="input-channels">
-              <option value="stereo" selected>Stereo · as the device sends it</option>
-              <option value="left">Mono · channel 1 (left) → both sides</option>
-              <option value="right">Mono · channel 2 (right) → both sides</option>
-              <option value="mix">Mono · channels 1+2 mixed</option>
+              <option value="stereo" selected data-i18n="routing.channelsStereo">
+                Stereo · as the device sends it
+              </option>
+              <option value="left" data-i18n="routing.channelsLeft">
+                Mono · channel 1 (left) → both sides
+              </option>
+              <option value="right" data-i18n="routing.channelsRight">
+                Mono · channel 2 (right) → both sides
+              </option>
+              <option value="mix" data-i18n="routing.channelsMix">
+                Mono · channels 1+2 mixed
+              </option>
             </select>
-            <span class="field-hint" id="input-channels-hint">
+            <span class="field-hint" id="input-channels-hint" data-i18n="routing.channelsHint">
               Only needed when your voice is heard on one side: pick the channel the
               microphone arrives on and it is copied to both.
             </span>
           </label>
 
           <label class="field">
-            <span class="field-label">Monitor · headphones / speakers</span>
+            <span class="field-label" data-i18n="monitor.device">
+              Monitor · headphones / speakers
+            </span>
             <select id="monitor-device"></select>
           </label>
 
@@ -119,9 +136,9 @@
             <label class="switch">
               <input type="checkbox" id="monitor-enabled" checked />
               <span class="switch-track"></span>
-              <span class="switch-label">Hear myself</span>
+              <span class="switch-label" data-i18n="monitor.hearMyself">Hear myself</span>
             </label>
-            <span class="value" id="monitor-value">on</span>
+            <span class="value" id="monitor-value" data-i18n="common.on">on</span>
           </div>
 
           <!-- The level of "hear myself": it scales the headphones only, so the
@@ -129,7 +146,9 @@
                while the switch above is on - nothing to hear otherwise. -->
           <div class="monitor-gain" id="monitor-gain-row" hidden>
             <div class="monitor-gain-head">
-              <span class="field-label">Monitor volume · only you hear this</span>
+              <span class="field-label" data-i18n="monitor.volume">
+                Monitor volume · only you hear this
+              </span>
               <span class="value" id="monitor-gain-value">100%</span>
             </div>
             <input
@@ -140,34 +159,38 @@
               max="150"
               step="1"
               value="100"
-              aria-label="Monitor volume"
+              data-i18n-aria-label="monitor.volumeAria"
             />
           </div>
 
           <label class="field">
-            <span class="field-label">Virtual output · Discord / OBS</span>
+            <span class="field-label" data-i18n="routing.cable">
+              Virtual output · Discord / OBS
+            </span>
             <select id="cable-device"></select>
             <span class="field-hint" id="cable-hint"></span>
           </label>
 
           <label class="field">
-            <span class="field-label">Audio buffer · latency</span>
+            <span class="field-label" data-i18n="routing.buffer">Audio buffer · latency</span>
             <select id="buffer-size">
-              <option value="64">64 samples · 1.3 ms</option>
-              <option value="128">128 samples · 2.7 ms</option>
-              <option value="256" selected>256 samples · 5.3 ms</option>
-              <option value="512">512 samples · 10.7 ms</option>
-              <option value="1024">1024 samples · 21.3 ms</option>
+              <option value="64" data-i18n="routing.buffer64">64 samples · 1.3 ms</option>
+              <option value="128" data-i18n="routing.buffer128">128 samples · 2.7 ms</option>
+              <option value="256" selected data-i18n="routing.buffer256">
+                256 samples · 5.3 ms
+              </option>
+              <option value="512" data-i18n="routing.buffer512">512 samples · 10.7 ms</option>
+              <option value="1024" data-i18n="routing.buffer1024">1024 samples · 21.3 ms</option>
             </select>
           </label>
         </section>
 
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">DSP effects</h2>
-            <span class="status" id="dsp-state" title="Built-in effect chain">
+            <h2 class="card-title" data-i18n="dsp.title">DSP effects</h2>
+            <span class="status" id="dsp-state" data-i18n-title="dsp.chainTitle">
               <span id="dsp-dot" class="status-dot"></span>
-              <span id="dsp-text">off</span>
+              <span id="dsp-text" data-i18n="common.off">off</span>
             </span>
           </div>
 
@@ -175,9 +198,9 @@
             <label class="switch">
               <input type="checkbox" id="dsp-enabled" />
               <span class="switch-track"></span>
-              <span class="switch-label">Enable DSP effects</span>
+              <span class="switch-label" data-i18n="dsp.enable">Enable DSP effects</span>
             </label>
-            <span class="value off" id="dsp-value">off</span>
+            <span class="value off" id="dsp-value" data-i18n="common.off">off</span>
           </div>
 
           <div id="dsp-body" hidden>
@@ -187,21 +210,25 @@
               <button
                 id="dsp-add-slot"
                 class="btn vst-add-slot"
-                title="Add an empty slot (up to 10)"
+                data-i18n-title="common.addSlotTitle"
+                data-i18n-params='{"max":10}'
+                data-i18n="common.addSlot"
               >
                 + Add slot
               </button>
+              <!-- Painted by `renderDsp` (the count is data, not prose): no
+                   `data-i18n` here, a placeholder cannot be filled from markup. -->
               <span id="dsp-slot-count" class="vst-slot-count">1 / 10 slots</span>
             </div>
 
-            <p class="field-hint">
+            <p class="field-hint" data-i18n-html="dsp.rackHint">
               Click an empty slot to pick an effect, then <b>Controls</b> to open its
               knobs. Drag a slot onto another one to reorder the chain (or focus it and
               press <b>Alt</b>&nbsp;+&nbsp;<b>↑</b>/<b>↓</b>).
             </p>
           </div>
 
-          <p class="field-hint" id="dsp-off-hint">
+          <p class="field-hint" id="dsp-off-hint" data-i18n="dsp.offHint">
             The built-in effects are off — the voice goes through untouched. Switch them
             on to build a chain of effects.
           </p>
@@ -209,10 +236,10 @@
 
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">VST plugins</h2>
-            <span class="status" title="Out-of-process plugin host">
+            <h2 class="card-title" data-i18n="vst.title">VST plugins</h2>
+            <span class="status" data-i18n-title="vst.hostTitle">
               <span id="vst-dot" class="status-dot"></span>
-              <span id="vst-text">vst host: stopped</span>
+              <span id="vst-text" data-i18n="vst.hostStopped">vst host: stopped</span>
             </span>
           </div>
 
@@ -220,7 +247,8 @@
             <button
               id="vst-browse-btn"
               class="btn"
-              title="Choose a folder and scan for VST2 plugins"
+              data-i18n-title="vst.browseTitle"
+              data-i18n="common.browse"
             >
               Browse…
             </button>
@@ -233,7 +261,8 @@
             <button
               id="vst-load-btn"
               class="btn btn-primary"
-              title="Load this .dll into the first free slot"
+              data-i18n-title="vst.loadTitle"
+              data-i18n="common.load"
             >
               Load
             </button>
@@ -245,14 +274,17 @@
             <button
               id="vst-add-slot"
               class="btn vst-add-slot"
-              title="Add an empty slot (up to 10)"
+              data-i18n-title="common.addSlotTitle"
+              data-i18n-params='{"max":10}'
+              data-i18n="common.addSlot"
             >
               + Add slot
             </button>
+            <!-- Painted by `renderVstSlots`: the count is data, the words are keys. -->
             <span id="vst-slot-count" class="vst-slot-count">1 / 10 slots</span>
           </div>
 
-          <p class="vst-empty-hint">
+          <p class="vst-empty-hint" data-i18n-html="vst.dragHint">
             Drag a plugin onto another slot to move or swap it — or focus a slot and
             press <b>Alt</b>&nbsp;+&nbsp;<b>↑</b>/<b>↓</b>.
           </p>
@@ -260,8 +292,10 @@
 
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">Presets</h2>
-            <span class="preset-count" id="preset-count">no presets</span>
+            <h2 class="card-title" data-i18n="preset.title">Presets</h2>
+            <span class="preset-count" id="preset-count" data-i18n="preset.countNone">
+              no presets
+            </span>
           </div>
 
           <div class="preset-save">
@@ -270,14 +304,15 @@
               class="text-input"
               type="text"
               maxlength="64"
-              placeholder="Name this chain…"
+              data-i18n-placeholder="preset.namePlaceholder"
               autocomplete="off"
               spellcheck="false"
             />
             <button
               id="preset-save-btn"
               class="btn btn-primary"
-              title="Save the voice settings and every plugin slot under this name"
+              data-i18n-title="preset.saveTitle"
+              data-i18n="common.save"
             >
               Save
             </button>
@@ -285,7 +320,7 @@
 
           <div id="preset-list" class="preset-list"></div>
 
-          <p class="field-hint">
+          <p class="field-hint" data-i18n-html="preset.hint">
             A preset stores pitch / noise reduction and the whole plugin chain with
             its parameters; loading one replaces the current chain. Click a preset to
             load it, <b>×</b> to delete it. The files live in
@@ -298,23 +333,24 @@
       <aside class="side-column">
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">Audio</h2>
+            <h2 class="card-title" data-i18n="stats.audio">Audio</h2>
           </div>
           <div class="stat-row">
-            <span>Latency</span><span id="latency-value">—</span>
+            <span data-i18n="stats.latency">Latency</span><span id="latency-value">—</span>
           </div>
           <div class="stat-row">
-            <span>Rate / block</span><span id="sample-rate-value">—</span>
+            <span data-i18n="stats.rateBlock">Rate / block</span
+            ><span id="sample-rate-value">—</span>
           </div>
           <div class="stat-row">
-            <span>Xruns</span><span id="xrun-value">—</span>
+            <span data-i18n="stats.xruns">Xruns</span><span id="xrun-value">—</span>
           </div>
           <div class="stat-row">
-            <span>Sinks</span><span id="sinks-value">—</span>
+            <span data-i18n="stats.sinks">Sinks</span><span id="sinks-value">—</span>
           </div>
           <div class="stat-row">
-            <span>Cable</span>
-            <span class="meter" title="Level arriving on the virtual cable"
+            <span data-i18n="stats.cable">Cable</span>
+            <span class="meter" data-i18n-title="stats.cableMeterTitle"
               ><span class="meter-fill" id="cable-meter"></span
             ></span>
           </div>
@@ -322,33 +358,45 @@
 
         <section class="card">
           <div class="card-head">
-            <h2 class="card-title">System</h2>
+            <h2 class="card-title" data-i18n="stats.system">System</h2>
           </div>
-          <div class="stat-row"><span>App CPU</span><span id="cpu-value">—</span></div>
-          <div class="stat-row"><span>App RAM</span><span id="ram-value">—</span></div>
-          <div class="stat-row"><span>VST CPU</span><span id="vst-cpu-value">—</span></div>
-          <div class="stat-row"><span>VST RAM</span><span id="vst-ram-value">—</span></div>
+          <div class="stat-row">
+            <span data-i18n="stats.appCpu">App CPU</span><span id="cpu-value">—</span>
+          </div>
+          <div class="stat-row">
+            <span data-i18n="stats.appRam">App RAM</span><span id="ram-value">—</span>
+          </div>
+          <div class="stat-row">
+            <span data-i18n="stats.vstCpu">VST CPU</span><span id="vst-cpu-value">—</span>
+          </div>
+          <div class="stat-row">
+            <span data-i18n="stats.vstRam">VST RAM</span><span id="vst-ram-value">—</span>
+          </div>
         </section>
       </aside>
     </main>
     <div id="vst-modal" class="modal-overlay hidden">
       <div class="modal">
         <div class="modal-header">
-          <span class="modal-title">Choose a plugin</span>
-          <button id="vst-modal-close" class="btn btn-ghost">Close</button>
+          <span class="modal-title" data-i18n="vst.pickerTitle">Choose a plugin</span>
+          <button id="vst-modal-close" class="btn btn-ghost" data-i18n="common.close">
+            Close
+          </button>
         </div>
 
         <input
           id="vst-search"
           class="text-input"
           type="search"
-          placeholder="Filter by name or folder…"
+          data-i18n-placeholder="vst.filter"
           autocomplete="off"
           spellcheck="false"
         />
 
         <div class="modal-actions">
-          <button id="vst-modal-browse" class="btn">Browse folder…</button>
+          <button id="vst-modal-browse" class="btn" data-i18n="vst.browseFolder">
+            Browse folder…
+          </button>
           <span class="modal-hint" id="vst-scan-hint"></span>
         </div>
 
@@ -358,7 +406,9 @@
           </div>
           <div class="scan-status">
             <span class="scan-spinner"></span>
-            <span class="scan-current" id="vst-scan-current">Scanning…</span>
+            <span class="scan-current" id="vst-scan-current" data-i18n="vst.scanning">
+              Scanning…
+            </span>
           </div>
           <div class="scan-counts" id="vst-scan-counts"></div>
         </div>
@@ -369,13 +419,17 @@
     <div id="dsp-picker-modal" class="modal-overlay hidden">
       <div class="modal">
         <div class="modal-header">
-          <span class="modal-title" id="dsp-picker-title">Choose an effect</span>
-          <button id="dsp-picker-close" class="btn btn-ghost">Close</button>
+          <span class="modal-title" id="dsp-picker-title" data-i18n="dsp.pickerTitle">
+            Choose an effect
+          </span>
+          <button id="dsp-picker-close" class="btn btn-ghost" data-i18n="common.close">
+            Close
+          </button>
         </div>
 
         <div id="dsp-picker" class="dsp-tiles"></div>
 
-        <p class="field-hint">
+        <p class="field-hint" data-i18n="dsp.pickerHint">
           Every effect is a compiled-in DSP block: no plugin files, and no extra latency
           unless the effect needs the lookahead.
         </p>
@@ -385,15 +439,21 @@
     <div id="dsp-params-modal" class="modal-overlay hidden">
       <div class="modal">
         <div class="modal-header">
-          <span class="modal-title" id="dsp-params-title">Effect</span>
-          <button id="dsp-params-close" class="btn btn-ghost">Close</button>
+          <span class="modal-title" id="dsp-params-title" data-i18n="dsp.effectTitle">
+            Effect
+          </span>
+          <button id="dsp-params-close" class="btn btn-ghost" data-i18n="common.close">
+            Close
+          </button>
         </div>
 
         <p class="field-hint" id="dsp-params-description"></p>
         <div id="dsp-params" class="dsp-params"></div>
 
         <div class="modal-actions">
-          <button id="dsp-params-remove" class="btn btn-ghost">Remove effect</button>
+          <button id="dsp-params-remove" class="btn btn-ghost" data-i18n="dsp.removeEffect">
+            Remove effect
+          </button>
           <span class="modal-hint" id="dsp-params-hint"></span>
         </div>
       </div>

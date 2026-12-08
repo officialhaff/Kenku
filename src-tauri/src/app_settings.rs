@@ -40,6 +40,28 @@ pub const THEMES: [&str; 4] = ["dark", "true-dark", "midnight", "light"];
 /// Accents the stylesheet knows (`:root[data-accent=...]`).
 pub const ACCENTS: [&str; 4] = ["indigo", "teal", "rose", "amber"];
 
+/// Languages the pages know, one file each in `src/locales/<id>.js`. The first one is
+/// what a fresh install gets, and what a value this build does not know falls back to.
+///
+/// Adding a language is a file there plus an id here and in `src/i18n.js` (the popup
+/// lists exactly those ids); `npm run i18n:check` keeps the two lists honest.
+pub const LANGUAGES: [&str; 2] = ["en", "ru"];
+/// The language a fresh install - or a hand-edited file - starts in.
+pub const DEFAULT_LANGUAGE: &str = LANGUAGES[0];
+
+/// One of a handful of strings the *backend* has to say itself: the tray menu, the
+/// native file dialogs. Everything else is translated by the pages.
+///
+/// A language this build knows is matched here; anything else gets English, which is
+/// what the pages fall back to as well.
+pub fn tr<'a>(language: &str, en: &'a str, ru: &'a str) -> &'a str {
+    if language == "ru" {
+        ru
+    } else {
+        en
+    }
+}
+
 /// CSS custom properties the colour pickers may override.
 ///
 /// These *are* the tokens `styles.css` reads, so a picker paints exactly what the
@@ -238,7 +260,7 @@ fn is_hex_color(value: &str) -> bool {
     matches!(digits.len(), 3 | 6 | 8) && digits.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
     pub appearance: Appearance,
@@ -248,6 +270,20 @@ pub struct AppSettings {
     /// Hotkeys that are not tied to a sound, keyed by action id (`toggle_track`).
     /// Stored as canonical text, so two spellings cannot claim one combination.
     pub bindings: BTreeMap<String, String>,
+    /// One of [`LANGUAGES`]: what both windows and the tray menu speak. `serde(default)`
+    /// gives a file written before this field existed the default language.
+    pub language: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::default(),
+            presets: BTreeMap::new(),
+            bindings: BTreeMap::new(),
+            language: DEFAULT_LANGUAGE.to_string(),
+        }
+    }
 }
 
 impl AppSettings {
@@ -269,6 +305,9 @@ impl AppSettings {
     /// does not parse) so the rest of the application can trust the values.
     fn sanitized(mut self) -> Self {
         self.appearance = self.appearance.sanitized();
+        if !LANGUAGES.contains(&self.language.as_str()) {
+            self.language = DEFAULT_LANGUAGE.to_string();
+        }
         self.presets = self
             .presets
             .into_iter()
@@ -327,6 +366,8 @@ pub struct Snapshot {
     /// The saved looks, by name.
     pub presets: BTreeMap<String, Appearance>,
     pub bindings: BTreeMap<String, String>,
+    /// The language both windows speak (`en`, `ru`, ...).
+    pub language: String,
     /// Whether Windows starts Kenku at sign-in. Read live from the Run key
     /// (`crate::autostart`) rather than stored here: Task Manager can flip it too,
     /// and the tray's tick and this switch have to agree with what Windows will do.
@@ -372,6 +413,7 @@ impl Settings {
             appearance: settings.appearance,
             presets: settings.presets,
             bindings: settings.bindings,
+            language: settings.language,
             autostart: autostart::is_enabled(),
             app: AppInfo {
                 name: APP_NAME,
@@ -382,6 +424,23 @@ impl Settings {
                 path: path().map(|p| p.display().to_string()).unwrap_or_default(),
             },
         }
+    }
+
+    /// The language the windows (and the tray) speak right now.
+    pub fn language(&self) -> String {
+        self.inner.lock().language.clone()
+    }
+
+    /// Stores the language of both windows. The caller announces the change, which is
+    /// what makes the other process - and this one's own pages - pick it up.
+    pub fn set_language(&self, language: &str) -> Result<String, String> {
+        if !LANGUAGES.contains(&language) {
+            return Err(format!("Unknown language \"{language}\""));
+        }
+        let mut settings = self.inner.lock();
+        settings.language = language.to_string();
+        settings.save();
+        Ok(settings.language.clone())
     }
 
     /// Stores and saves the appearance; the caller announces the change.
@@ -643,14 +702,36 @@ pub fn delete_app_preset(state: State<'_, Settings>, name: String) -> Result<Sna
     Ok(state.snapshot())
 }
 
+/// Stores the language and tells the other window to repaint in it.
+///
+/// The pages keep the file as the source of truth, so this only writes it: the
+/// announcement (`broadcast`) makes both windows re-read it, and the tray menu
+/// repaints its own two entries from the same value.
+#[tauri::command]
+pub fn set_app_language(state: State<'_, Settings>, language: String) -> Result<Snapshot, String> {
+    state.set_language(&language)?;
+    broadcast();
+    Ok(state.snapshot())
+}
+
 /// Opens a file picker, copies the picture into the app's folder and uses it.
 ///
 /// Cancelling the dialog is not an error: the snapshot simply comes back unchanged.
 #[tauri::command]
 pub fn pick_wallpaper(state: State<'_, Settings>) -> Result<Snapshot, String> {
+    // The dialog is drawn by Windows, so its two strings cannot come from a locale
+    // file of the pages; `tr` is the small table that covers this kind of text.
+    let language = state.language();
     let picked = rfd::FileDialog::new()
-        .set_title("Background image")
-        .add_filter("Images", &["png", "jpg", "jpeg", "webp", "gif", "bmp"])
+        .set_title(tr(
+            &language,
+            "Background image",
+            "Фоновое изображение",
+        ))
+        .add_filter(
+            tr(&language, "Images", "Изображения"),
+            &["png", "jpg", "jpeg", "webp", "gif", "bmp"],
+        )
         .pick_file();
     if let Some(path) = picked {
         state.set_wallpaper(&path)?;
@@ -685,6 +766,36 @@ mod tests {
         assert_eq!(settings.appearance.accent, "indigo");
         assert!(!settings.appearance.compact);
         assert!(settings.bindings.is_empty());
+        assert_eq!(settings.language, "en", "English is what a fresh install speaks");
+    }
+
+    /// A file written before the language existed still loads, and a language this
+    /// build does not know lands on English instead of on a blank window.
+    #[test]
+    fn the_language_falls_back_to_english() {
+        assert_eq!(LANGUAGES[0], DEFAULT_LANGUAGE);
+        let old: AppSettings = serde_json::from_str(r#"{"appearance":{"theme":"light"}}"#)
+            .expect("parse");
+        assert_eq!(old.sanitized().language, DEFAULT_LANGUAGE);
+        let unknown: AppSettings =
+            serde_json::from_str(r#"{"language":"de","appearance":{"theme":"light"}}"#)
+                .expect("parse");
+        let settings = unknown.sanitized();
+        assert_eq!(settings.language, DEFAULT_LANGUAGE);
+        // ...but the rest of the file is kept.
+        assert_eq!(settings.appearance.theme, "light");
+        let russian: AppSettings =
+            serde_json::from_str(r#"{"language":"ru"}"#).expect("parse");
+        assert_eq!(russian.sanitized().language, "ru");
+    }
+
+    /// The three strings the backend has to say itself follow the same language.
+    #[test]
+    fn backend_texts_follow_the_language() {
+        assert_eq!(tr("en", "Start with Windows", "Автозагрузка"), "Start with Windows");
+        assert_eq!(tr("ru", "Start with Windows", "Автозагрузка"), "Автозагрузка");
+        // An id this build does not know gets English, like the pages do.
+        assert_eq!(tr("de", "Start with Windows", "Автозагрузка"), "Start with Windows");
     }
 
     #[test]

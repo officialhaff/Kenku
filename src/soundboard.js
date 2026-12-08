@@ -11,6 +11,8 @@ const { invoke } = window.__TAURI__.core;
 // the two windows cannot disagree about either.
 import { initAppSettings } from "./settings.js";
 import { comboFromEvent, isModifierCode, modifierPreview, reservedReason } from "./hotkey-input.js";
+// Every line of text this panel draws comes from here (`src/i18n.js`).
+import { t, tn } from "./i18n.js";
 // Every range input paints its filled part (see `sliders.js`).
 import { paintSlider, paintSliders } from "./sliders.js";
 // The window's own title bar (`decorations: false`): buttons, drag, Snap Layouts.
@@ -62,11 +64,6 @@ const micState = document.querySelector("#mic-state");
 const micDot = document.querySelector("#mic-dot");
 const micHint = document.querySelector("#mic-hint");
 
-/// The panel's own explanation of the mode; restored whenever passthrough is off
-/// or healthy, so a transient error does not stick around forever.
-const MIC_HINT_IDLE =
-  "Use either this or the DSP window for the microphone, not both - two voices in the cable arrive out of sync. While passthrough is on, stop the DSP pipeline so the other side hears one voice.";
-
 /// The last scan. Ids are indices into this list - that is what `play` takes.
 let sounds = [];
 /// Inputs from the last enumeration. The microphone picker has a "system default"
@@ -90,9 +87,27 @@ let pendingHotkey = null;
 /// the status poll must not pull the picker back to the value it still reports.
 let micChannelsPending = null;
 
-function setStatus(kind, text) {
-  statusDot.className = "status-dot" + (kind ? ` ${kind}` : "");
-  statusText.textContent = text;
+// The transport line, kept as a key rather than as text (see `paintStatus`).
+let statusKind = "";
+let statusKey = "common.starting";
+let statusParams = {};
+/// Set once `init()` has drawn the panel: only then does a language change have
+/// anything of its own to repaint (see `relocalize`).
+let pageReady = false;
+
+function setStatus(kind, key, params) {
+  statusKind = kind;
+  statusKey = key;
+  statusParams = params ?? {};
+  paintStatus();
+}
+
+/// See `src/i18n.js`: a key that does not exist comes back as itself, which is how a
+/// message the backend wrote reaches the line unchanged.
+function paintStatus() {
+  statusDot.className = "status-dot" + (statusKind ? ` ${statusKind}` : "");
+  statusText.textContent = t(statusKey, statusParams);
+  statusText.removeAttribute("data-i18n");
 }
 
 // Everything the engine knows about one endpoint, as the tooltip of its entry. The
@@ -102,7 +117,13 @@ function deviceDetails(device) {
   const parts = [];
   if (device.channels > 0) {
     const rate = device.sample_rate ? `${device.sample_rate / 1000} kHz ` : "";
-    parts.push(`${device.channels} ch @ ${rate}${device.sample_format}`.trim());
+    parts.push(
+      t("device.details", {
+        channels: device.channels,
+        rate,
+        format: device.sample_format ?? "",
+      }),
+    );
   }
   for (const value of [device.driver, device.interface, device.device_type, device.id]) {
     if (value) parts.push(value);
@@ -127,9 +148,9 @@ function renderSelect(select, devices, emptyLabel) {
     // it goes into the label itself.
     option.textContent =
       device.name +
-      (device.is_default ? " (default)" : "") +
-      (device.is_virtual ? " · virtual" : "") +
-      (device.channels > 0 ? ` · ${device.channels} ch` : "");
+      (device.is_default ? t("device.defaultSuffix") : "") +
+      (device.is_virtual ? t("device.virtualSuffix") : "") +
+      (device.channels > 0 ? t("device.channelsSuffix", { channels: device.channels }) : "");
     option.title = deviceDetails(device);
     select.appendChild(option);
   }
@@ -140,11 +161,7 @@ function renderSelect(select, devices, emptyLabel) {
 
 function updateCount() {
   libraryCount.textContent =
-    sounds.length === 0
-      ? "no sounds"
-      : sounds.length === 1
-        ? "1 sound"
-        : `${sounds.length} sounds`;
+    sounds.length === 0 ? t("sound.countNone") : tn("sound.count", sounds.length);
 }
 
 /// The sounds the grid currently shows - also the order "next" walks through.
@@ -167,10 +184,7 @@ function renderGrid() {
   if (visible.length === 0) {
     const empty = document.createElement("p");
     empty.className = "sound-empty";
-    empty.textContent =
-      sounds.length === 0
-        ? "Add sounds with Browse… - or add a whole folder at once."
-        : "Nothing matches that filter.";
+    empty.textContent = sounds.length === 0 ? t("sound.empty") : t("sound.noMatch");
     grid.appendChild(empty);
     return;
   }
@@ -215,7 +229,7 @@ function renderGrid() {
     gear.type = "button";
     gear.className = "sound-gear";
     gear.dataset.id = String(sound.id);
-    gear.title = "Set a hotkey";
+    gear.title = t("sound.setHotkey");
     gear.textContent = "⚙";
     actions.appendChild(gear);
 
@@ -223,7 +237,7 @@ function renderGrid() {
     remove.type = "button";
     remove.className = "sound-remove";
     remove.dataset.id = String(sound.id);
-    remove.title = "Remove from the library";
+    remove.title = t("sound.remove");
     remove.textContent = "×";
     actions.appendChild(remove);
 
@@ -255,7 +269,7 @@ function applyUpdate(update) {
   if (update.errors && update.errors.length > 0) {
     setStatus("error", update.errors.join("; "));
   } else {
-    setStatus("running", "ready");
+    setStatus("running", "panel.ready");
   }
 }
 
@@ -267,7 +281,7 @@ async function addFolder() {
     if (!folder) return;
     folderPath.value = folder;
   }
-  setStatus("", "adding the folder…");
+  setStatus("", "panel.addingFolder");
   try {
     applyUpdate(await invoke("scan_folder", { folder }));
   } catch (err) {
@@ -281,38 +295,61 @@ async function loadDevices() {
       invoke("list_devices"),
       invoke("routing_now"),
     ]);
+    // Remembered for `relocalize`: a language change repaints the pickers from this
+    // list instead of enumerating the hardware again.
+    lastDevices = { outputs: list.outputs, inputs: list.inputs };
 
     // Only virtual cables make sense as "send it to another application"; the
     // same rule `src/main.js` uses for the DSP window's Virtual output.
     const cables = list.outputs.filter((device) => device.is_virtual);
-    renderSelect(cableSelect, cables, "— none —");
+    renderSelect(cableSelect, cables, t("common.none"));
     if (routing.cable && cables.some((device) => device.name === routing.cable)) {
       cableSelect.value = routing.cable;
     } else if (cables.length > 0) {
       cableSelect.value = cables[0].name;
     }
-    cableHint.textContent =
-      cables.length === 0
-        ? "No virtual cable found - install VB-CABLE (or VoiceMeeter) to send sounds to Discord/OBS."
-        : "Taken from the DSP window; picking another one applies at once.";
-    cableHint.classList.toggle("warn", cables.length === 0);
+    updateCableHint(cables.length);
 
     // The monitor is opt-in: hearing your own memes is not what most people want
     // from a sound panel, so it starts at "none".
     const monitors = list.outputs.filter((device) => !device.is_virtual);
-    renderSelect(monitorSelect, monitors, "— none —");
+    renderSelect(monitorSelect, monitors, t("common.none"));
 
     // Passthrough microphone: every input, plus "system default".
     inputDevices = list.inputs;
-    renderSelect(micSelect, list.inputs, "— system default —");
+    renderSelect(micSelect, list.inputs, t("common.systemDefault"));
     if (routing.input && list.inputs.some((device) => device.name === routing.input)) {
       micSelect.value = routing.input;
     }
     // The channel picker depends on the microphone that is selected now.
     syncMicChannels();
   } catch (err) {
-    setStatus("error", `Devices: ${err}`);
+    setStatus("error", "panel.devicesFailed", { error: err });
   }
+}
+
+/// The devices the last enumeration returned, so [`relocalize`] can repaint the
+/// pickers - their labels carry translated suffixes - without asking the engine
+/// again. `renderSelect` puts back the value each one had.
+let lastDevices = null;
+/// How many virtual cables were found: the hint under the picker reads it.
+let lastCableCount = 0;
+
+function updateCableHint(cables) {
+  lastCableCount = cables;
+  cableHint.textContent = cables === 0 ? t("panel.cableMissing") : t("panel.cableHint");
+  cableHint.classList.toggle("warn", cables === 0);
+}
+
+/// Repaints the four device pickers from the list already in memory.
+function relabelDevices() {
+  if (!lastDevices) return;
+  const cables = lastDevices.outputs.filter((device) => device.is_virtual);
+  const monitors = lastDevices.outputs.filter((device) => !device.is_virtual);
+  renderSelect(cableSelect, cables, t("common.none"));
+  renderSelect(monitorSelect, monitors, t("common.none"));
+  renderSelect(micSelect, lastDevices.inputs, t("common.systemDefault"));
+  updateCableHint(lastCableCount);
 }
 
 
@@ -338,15 +375,18 @@ async function refreshStatus() {
     const status = await invoke("soundboard_status");
     setStatus(
       status.running ? "running" : "error",
-      status.running ? "streaming" : status.error || "stream closed",
+      status.running ? "panel.streaming" : status.error || "panel.streamClosed",
     );
     streamValue.textContent = status.device
-      ? `${(status.device.sample_rate / 1000).toFixed(1)} kHz · ${status.device.channels} ch`
+      ? t("panel.streamInfo", {
+          rate: (status.device.sample_rate / 1000).toFixed(1),
+          channels: status.device.channels,
+        })
       : "—";
     periodValue.textContent =
       status.device && status.device.period_ms > 0
         ? `${status.device.period_ms.toFixed(1)} ms`
-        : "unknown";
+        : t("panel.periodUnknown");
     voicesValue.textContent = String(status.voices);
     if (status.latency_ms != null) {
       latencyValue.textContent = `${status.latency_ms.toFixed(1)} ms`;
@@ -374,11 +414,11 @@ function renderPlayer(status) {
   currentTrack = status.track ?? null;
   const track = currentTrack;
   playBtn.textContent = track && track.playing ? "⏸" : "▶";
-  playBtn.title = track && track.playing ? "Pause" : "Play";
+  playBtn.title = track && track.playing ? t("sound.pause") : t("sound.play");
   seek.disabled = !track;
 
   if (!track) {
-    playerName.textContent = "nothing selected";
+    playerName.textContent = t("sound.nothingSelected");
     playerTime.textContent = "0:00";
     seek.value = "0";
     markCurrent(null);
@@ -448,7 +488,10 @@ async function stepTrack(delta) {
 // the press at all (and the panel cannot take it either - `RegisterHotKey` is refused
 // with "already registered"). Saying it up front is the only honest option: without
 // the note, pressing Win+Z looks like a broken box.
-hotkeyReserved.textContent = reservedReason("Win+Z") ?? "";
+/// Paints that note; `reservedReason` hands back an i18n key (see `hotkey-input.js`).
+function relabelReserved() {
+  hotkeyReserved.textContent = t(reservedReason("Win+Z") ?? "");
+}
 
 function hotkeyOpen() {
   return !hotkeyModal.classList.contains("hidden");
@@ -461,9 +504,9 @@ function showHotkeyError(text) {
 function openHotkey(id) {
   hotkeyTarget = id;
   const entry = sounds.find((sound) => sound.id === id);
-  hotkeyTitle.textContent = `Hotkey for ${entry ? entry.name : `#${id}`}`;
+  hotkeyTitle.textContent = t("hotkey.titleFor", { name: entry ? entry.name : `#${id}` });
   pendingHotkey = entry?.hotkey ?? null;
-  hotkeyCapture.textContent = pendingHotkey ?? "press a key…";
+  hotkeyCapture.textContent = pendingHotkey ?? t("common.pressKey");
   hotkeyCapture.classList.toggle("is-set", Boolean(pendingHotkey));
   showHotkeyError("");
   hotkeyModal.classList.remove("hidden");
@@ -525,12 +568,12 @@ hotkeyCapture.addEventListener("keydown", (event) => {
 
   const combo = comboFromEvent(event);
   if (!combo) {
-    showHotkeyError(`that key cannot be used here (${event.code})`);
+    showHotkeyError(t("hotkey.keyUnusable", { code: event.code }));
     return;
   }
   // A reserved combination can still be captured, the yellow hint says why "Done"
   // will refuse it - the same message a bare `A` gets, only before the click.
-  showHotkeyError(reservedReason(combo) ?? "");
+  showHotkeyError(t(reservedReason(combo) ?? ""));
   pendingHotkey = combo;
   hotkeyCapture.textContent = pendingHotkey;
   hotkeyCapture.classList.add("is-set");
@@ -712,39 +755,42 @@ function syncMicChannels(status) {
 function renderMic(status) {
   syncMicChannels(status);
   passthroughEnabled.checked = status.passthrough;
-  passthroughValue.textContent = status.passthrough ? "on" : "off";
+  passthroughValue.textContent = status.passthrough ? t("common.on") : t("common.off");
   passthroughValue.classList.toggle("off", !status.passthrough);
 
   if (status.mic_error) {
     micDot.className = "status-dot error";
-    micState.textContent = "error";
+    micState.textContent = t("common.error");
     micHint.textContent = status.mic_error;
     micHint.classList.add("warn");
     return;
   }
   if (status.passthrough && status.mic_info) {
     micDot.className = "status-dot running";
-    micState.textContent = "live";
-    micHint.textContent =
-      `${(status.mic_info.sample_rate / 1000).toFixed(1)} kHz · ` +
-      `${status.mic_info.channels} ch · xruns ${status.mic_xruns}, slips ${status.mic_slips}`;
+    micState.textContent = t("mic.stateLive");
+    micHint.textContent = t("mic.info", {
+      rate: (status.mic_info.sample_rate / 1000).toFixed(1),
+      channels: status.mic_info.channels,
+      xruns: status.mic_xruns,
+      slips: status.mic_slips,
+    });
     micHint.classList.remove("warn");
     return;
   }
   micDot.className = "status-dot";
-  micState.textContent = "off";
-  micHint.textContent = MIC_HINT_IDLE;
+  micState.textContent = t("common.off");
+  micHint.textContent = t("mic.hint");
   micHint.classList.remove("warn");
 }
 
 async function applyPassthrough(enabled) {
-  setStatus("", enabled ? "opening the microphone…" : "closing the microphone…");
+  setStatus("", enabled ? "mic.opening" : "mic.closing");
   try {
     await invoke("set_passthrough", { enabled });
   } catch (err) {
     // The switch has to tell the truth even when the open failed.
     passthroughEnabled.checked = !enabled;
-    setStatus("error", `Microphone: ${err}`);
+    setStatus("error", "mic.failed", { error: err });
   }
   await refreshStatus();
 }
@@ -757,7 +803,7 @@ micSelect.addEventListener("change", async () => {
   try {
     await invoke("set_mic", { device: micSelect.value });
   } catch (err) {
-    setStatus("error", `Microphone: ${err}`);
+    setStatus("error", "mic.failed", { error: err });
   }
   // The channel picker belongs to the microphone that is selected now.
   syncMicChannels();
@@ -766,11 +812,11 @@ micSelect.addEventListener("change", async () => {
 
 micChannels.addEventListener("change", async () => {
   micChannelsPending = micChannels.value;
-  setStatus("", "re-opening the microphone…");
+  setStatus("", "mic.reopening");
   try {
     await invoke("set_mic_channels", { value: micChannels.value });
   } catch (err) {
-    setStatus("error", `Input channels: ${err}`);
+    setStatus("error", "mic.channelsFailed", { error: err });
   }
   micChannelsPending = null;
   // A failed re-open may have kept the old mapping: the poll shows which one the
@@ -789,7 +835,7 @@ micGain.addEventListener("input", () => {
 /// change: a select that shows something the backend is not playing is exactly the
 /// confusion this panel had, so the two can never disagree.
 async function applyDevices() {
-  setStatus("", "opening devices…");
+  setStatus("", "panel.openingDevices");
   try {
     await invoke("set_devices", {
       cable: cableSelect.value,
@@ -807,19 +853,17 @@ monitorSelect.addEventListener("change", applyDevices);
 
 measureBtn.addEventListener("click", async () => {
   measureBtn.disabled = true;
-  setStatus("", "measuring…");
+  setStatus("", "panel.measuring");
   try {
     const measured = await invoke("measure_latency");
     if (measured == null) {
-      latencyValue.textContent = "no signal";
-      latencyHint.textContent =
-        "The click never came back. Check that VB-CABLE is installed, that the cable's recording side is not muted, and that nothing else holds the cable exclusively.";
+      latencyValue.textContent = t("panel.noSignal");
+      latencyHint.textContent = t("panel.noSignalHint");
     } else {
       latencyValue.textContent = `${measured.toFixed(1)} ms`;
-      latencyHint.textContent =
-        "Median of 7 clicks, measured through the cable itself (write -> recording side). VB-CABLE buffers around 100 ms on its own, so the number says more about the cable than about the panel.";
+      latencyHint.textContent = t("panel.measuredHint");
     }
-    setStatus("running", "ready");
+    setStatus("running", "panel.ready");
   } catch (err) {
     latencyValue.textContent = "—";
     setStatus("error", `${err}`);
@@ -864,12 +908,39 @@ async function loadWindowAnimationListeners() {
   }
 }
 
+/// Rebuilds the text this panel writes itself after the language changed: the
+/// markup is repainted by `initI18n`, the counts, hints and tooltips built here are
+/// not. Nothing is thrown away that the user is working on.
+///
+/// Before `init()` has finished the panel is drawing itself for the first time (in
+/// the language that was just loaded), so there is nothing to repaint yet.
+function relocalize() {
+  if (!pageReady) return;
+  paintStatus();
+  relabelReserved();
+  relabelDevices();
+  updateCount();
+  renderGrid();
+  if (currentTrack) {
+    playBtn.title = currentTrack.playing ? t("sound.pause") : t("sound.play");
+  }
+  // The mic card and the transport line are refreshed from the engine on the next
+  // poll (400 ms); the idle hint is repainted here, an error the backend wrote is
+  // left alone.
+  if (!currentTrack) playerName.textContent = t("sound.nothingSelected");
+  if (!micHint.classList.contains("warn")) micHint.textContent = t("mic.hint");
+}
+
+window.addEventListener("i18n:changed", relocalize);
+
 async function init() {
   loadWindowAnimationListeners();
+  // The gear popup: appearance, these extra bindings, About - and the language,
+  // which is read from `settings.json` before anything draws text.
+  await initAppSettings();
   // The window's own title bar: buttons, dragging, Snap Layouts.
   initTitlebar();
-  // The gear popup: appearance, these extra bindings, About.
-  initAppSettings();
+  relabelReserved();
   await loadDevices();
 
   const status = await invoke("soundboard_status").catch(() => null);
@@ -894,6 +965,8 @@ async function init() {
 
   await loadEntries().catch((err) => setStatus("error", `${err}`));
 
+  // From here on a language change repaints this panel as well (`relocalize`).
+  pageReady = true;
   setInterval(refreshStatus, 400);
   refreshStatus();
 }
