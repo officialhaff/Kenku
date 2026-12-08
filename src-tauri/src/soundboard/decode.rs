@@ -23,8 +23,27 @@ use symphonia::core::formats::{FormatOptions, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
+/// A soundboard clip, not a podcast: anything bigger is refused before it is read.
+///
+/// Both limits exist because the decoded PCM of every sound the user has played
+/// stays in memory (`player.rs`), so one huge file is a memory-exhaustion DoS that
+/// outlives the click that caused it (`SECURITY-AUDIT.md`, S-5).
+const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Ten minutes at 48 kHz - the cap on what a single file may expand to.
+const MAX_DECODED_FRAMES: usize = 48_000 * 60 * 10;
+
 /// Decodes `path` into interleaved stereo samples at `out_rate`.
 pub fn decode_stereo(path: &Path, out_rate: u32) -> Result<Arc<[f32]>, String> {
+    let metadata = std::fs::metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(format!(
+            "{}: that file is too big ({} MB, the limit is {} MB)",
+            path.display(),
+            metadata.len() / (1024 * 1024),
+            MAX_FILE_BYTES / (1024 * 1024)
+        ));
+    }
+
     let file = File::open(path).map_err(|err| format!("{}: {err}", path.display()))?;
     let source = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -87,6 +106,13 @@ pub fn decode_stereo(path: &Path, out_rate: u32) -> Result<Arc<[f32]>, String> {
                 // The decoded buffer is authoritative about the real layout.
                 rate = buffer.spec().rate().max(1);
                 channels = (samples / frames).max(1);
+                if raw.len() / channels + frames > MAX_DECODED_FRAMES {
+                    return Err(format!(
+                        "{}: that file is too long (over {} minutes)",
+                        path.display(),
+                        MAX_DECODED_FRAMES / 48_000 / 60
+                    ));
+                }
                 let offset = raw.len();
                 raw.resize(offset + samples, 0.0);
                 buffer.copy_to_slice_interleaved(&mut raw[offset..]);

@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -158,9 +158,14 @@ unsafe impl Send for InputEvent {}
 unsafe impl Sync for InputEvent {}
 
 impl InputEvent {
-    pub fn create() -> Option<Self> {
+    /// Creates (or opens) the auto-reset event called `name`.
+    ///
+    /// The name is per session (`shared::session_event_id`) and the host learns it
+    /// from its environment: two launches - or two users - never share an event,
+    /// so a stray process cannot wake the host or the windows of another session.
+    pub fn create(name: &str) -> Option<Self> {
         unsafe {
-            let name = to_wide(shared::INPUT_EVENT);
+            let name = to_wide(name);
             let handle = CreateEventW(None, false, false, PCWSTR(name.as_ptr())).ok()?;
             Some(Self { handle })
         }
@@ -199,6 +204,11 @@ pub struct HostManager {
     /// in the reply, so stale events cannot clobber a newer slot state.
     revision: AtomicU64,
     host_path: PathBuf,
+    /// Per-session names of the shared mapping and the input event (see
+    /// `shared::session_shm_id`). Fixed for the lifetime of this manager, so a
+    /// host restart reuses the very same objects.
+    shm_name: String,
+    event_name: String,
 }
 
 struct HostInner {
@@ -246,6 +256,8 @@ impl HostManager {
             dumps: Arc::new(Mutex::new(HashMap::new())),
             revision: AtomicU64::new(0),
             host_path: Self::host_path(),
+            shm_name: shared::session_shm_id(),
+            event_name: shared::session_event_id(),
         }
     }
 
@@ -261,26 +273,36 @@ impl HostManager {
             "kenku-vst-host"
         };
 
-        // The helper binary normally sits next to the app binary. During `cargo
-        // test`/`cargo run --example` the app binary lives in a subdirectory of
-        // `target/<profile>`, so walk up a few levels before giving up.
-        let exe = std::env::current_exe().ok();
-        if let Some(mut dir) = exe.as_ref().and_then(|p| p.parent()).map(PathBuf::from) {
-            for _ in 0..5 {
-                let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return candidate;
-                }
-                match dir.parent() {
-                    Some(parent) => dir = parent.to_path_buf(),
-                    None => break,
+        // Release builds only ever look next to `kenku.exe`: walking up the
+        // directory tree means a file planted one level above the app (a portable
+        // copy in `Downloads`, say) would be executed (SECURITY-AUDIT.md, S-10).
+        let next_to_exe = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join(name)));
+
+        #[cfg(debug_assertions)]
+        {
+            // During `cargo test`/`cargo run --example` the app binary lives in a
+            // subdirectory of `target/<profile>`, so walk up a few levels to find
+            // the helper that was built next to it.
+            if let Some(mut dir) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(PathBuf::from))
+            {
+                for _ in 0..5 {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return candidate;
+                    }
+                    match dir.parent() {
+                        Some(parent) => dir = parent.to_path_buf(),
+                        None => break,
+                    }
                 }
             }
         }
 
-        exe.as_ref()
-            .and_then(|p| p.parent().map(|d| d.join(name)))
-            .unwrap_or_else(|| PathBuf::from(name))
+        next_to_exe.unwrap_or_else(|| PathBuf::from(name))
     }
 
     pub fn alive(&self) -> bool {
@@ -303,11 +325,21 @@ impl HostManager {
         channels: u32,
         block_size: u32,
     ) -> Option<VstIo> {
+        // A header the host would refuse is a bug on this side, not something to
+        // publish and hope for: refuse it here with a readable error.
+        if !shared::header_is_sane(sample_rate, channels, block_size) {
+            self.inner.lock().error = Some(format!(
+                "refusing an implausible audio configuration ({sample_rate} Hz, {channels} ch, \
+                 {block_size} frames)"
+            ));
+            return None;
+        }
+
         let mut inner = self.inner.lock();
 
         if inner.shared.is_none() || inner.event.is_none() {
-            inner.shared = create_shared();
-            inner.event = InputEvent::create().map(Arc::new);
+            inner.shared = create_shared(&self.shm_name);
+            inner.event = InputEvent::create(&self.event_name).map(Arc::new);
         }
         let shared = inner.shared.clone()?;
         let event = inner.event.clone()?;
@@ -402,7 +434,11 @@ impl HostManager {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(Stdio::inherit())
+            // The shared objects are named per session; the host learns the names
+            // here and nowhere else (see `shared::session_shm_id`).
+            .env(shared::SHM_ENV, &self.shm_name)
+            .env(shared::EVENT_ENV, &self.event_name);
         // Do not flash a console window for the helper process.
         #[cfg(windows)]
         {
@@ -493,13 +529,11 @@ impl HostManager {
         if slot >= MAX_SLOTS {
             return Err("slot out of range".to_string());
         }
-        if !path.to_lowercase().ends_with(".dll") {
-            return Err("only VST2 (.dll) plugins are supported".to_string());
-        }
-        if !std::path::Path::new(path).exists() {
-            return Err(format!("plugin not found: {path}"));
-        }
-        let stem = std::path::Path::new(path)
+        // One gate for everything that reaches `LoadLibrary`: the plugin picker
+        // (`load_vst`), a preset file and the drag-and-drop reordering all end up
+        // here (SECURITY-AUDIT.md, S-2).
+        let canonical = validate_plugin_path(path)?;
+        let stem = canonical
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "plugin".to_string());
@@ -790,20 +824,77 @@ impl Drop for HostManager {
     }
 }
 
-fn create_shared() -> Option<Arc<Shared>> {
+/// One gate for everything that is about to be handed to `LoadLibrary`.
+///
+/// `load_vst` (the plugin picker), `load_preset` (a JSON file anybody can write)
+/// and the drag-and-drop reordering all end up here, so the rules live in exactly
+/// one place (SECURITY-AUDIT.md, S-2):
+///
+/// * the path must be absolute and on a **local disk** — a UNC path means an SMB
+///   authentication attempt (the NTLM hash goes on the wire) and code loaded from
+///   a share;
+/// * it must be a `.dll` that really exports the VST2 entry point, so a system
+///   library or an unrelated DLL is refused *before* its `DllMain` runs;
+/// * it is canonicalised, so `..` segments and symlinks cannot smuggle in
+///   something else.
+pub fn validate_plugin_path(path: &str) -> Result<PathBuf, String> {
+    let raw = Path::new(path);
+    if !raw.is_absolute() {
+        return Err(format!("{path}: the plugin path must be absolute"));
+    }
+    if let Some(Component::Prefix(prefix)) = raw.components().next() {
+        if !matches!(prefix.kind(), Prefix::Disk(_)) {
+            return Err(format!(
+                "{path}: network and device paths are not allowed for plugins"
+            ));
+        }
+    }
+    let is_dll = raw
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("dll"))
+        .unwrap_or(false);
+    if !is_dll {
+        return Err("only VST2 (.dll) plugins are supported".to_string());
+    }
+    let canonical = std::fs::canonicalize(raw).map_err(|err| format!("{path}: {err}"))?;
+    if !canonical.is_file() {
+        return Err(format!("{path}: not a file"));
+    }
+    if !pe::exports_vst2_entry_point(&canonical) {
+        return Err(format!(
+            "{path}: does not export VSTPluginMain - that is not a VST2 plugin"
+        ));
+    }
+    Ok(canonical)
+}
+
+fn create_shared(name: &str) -> Option<Arc<Shared>> {
     use shared_memory::{ShmemConf, ShmemError};
 
     let shmem = match ShmemConf::new()
         .size(shared::TOTAL_SIZE)
-        .os_id(shared::SHM_ID)
+        .os_id(name)
         .create()
     {
         Ok(s) => s,
         Err(ShmemError::MappingIdExists) => {
             // A stale mapping from a previous run is still alive; try to reuse
-            // it, but only if it has the layout we expect.
+            // it, but only if it really is as big as our layout demands.
             eprintln!("[vst] reusing existing shared memory mapping");
-            let shmem = ShmemConf::new().os_id(shared::SHM_ID).open().ok()?;
+            let shmem = ShmemConf::new().os_id(name).open().ok()?;
+            // A mapping created by somebody else may be smaller than the layout
+            // this build needs; mapping it would put the ring buffers outside the
+            // view and turn the first audio block into an access violation
+            // (SECURITY-AUDIT.md, S-9).
+            if shmem.len() < shared::TOTAL_SIZE {
+                eprintln!(
+                    "[vst] ignoring a shared memory mapping of {} bytes (need {})",
+                    shmem.len(),
+                    shared::TOTAL_SIZE
+                );
+                return None;
+            }
             let base = shmem.as_ptr();
             std::mem::forget(shmem);
             let shared = unsafe { Shared::from_ptr(base) };
@@ -819,6 +910,15 @@ fn create_shared() -> Option<Arc<Shared>> {
             return None;
         }
     };
+    // Belt and braces: never hand a too-small view to the audio thread.
+    if shmem.len() < shared::TOTAL_SIZE {
+        eprintln!(
+            "[vst] shared memory is {} bytes, the layout needs {}",
+            shmem.len(),
+            shared::TOTAL_SIZE
+        );
+        return None;
+    }
     let base = shmem.as_ptr();
     // Keep the mapping alive for the whole app lifetime.
     std::mem::forget(shmem);
@@ -1127,5 +1227,29 @@ mod tests {
         let manager = HostManager::new();
         assert!(manager.move_slot(0, MAX_SLOTS).is_err());
         assert!(manager.move_slot(MAX_SLOTS, 0).is_err());
+    }
+
+    /// What may reach `LoadLibrary` is decided in one place (SECURITY-AUDIT.md,
+    /// S-2): absolute, local disk, `.dll`, and a real VST2 export.
+    #[test]
+    fn plugin_paths_must_be_local_absolute_dlls() {
+        let unc = validate_plugin_path(r"\\localhost\C$\Windows\System32\version.dll")
+            .expect_err("a UNC path must be refused");
+        assert!(unc.contains("network"), "unexpected error: {unc}");
+
+        let relative = validate_plugin_path("version.dll").expect_err("a relative path must be refused");
+        assert!(relative.contains("absolute"), "unexpected error: {relative}");
+
+        let not_dll = validate_plugin_path(r"C:\Windows\System32\version.exe")
+            .expect_err("a non-DLL must be refused");
+        assert!(not_dll.contains("VST2"), "unexpected error: {not_dll}");
+
+        // A real DLL that is not a plugin never even reaches `LoadLibrary`.
+        let candidate = Path::new(r"C:\Windows\System32\version.dll");
+        if candidate.is_file() {
+            let err = validate_plugin_path(&candidate.to_string_lossy())
+                .expect_err("a non-VST DLL must be refused");
+            assert!(err.contains("VSTPluginMain"), "unexpected error: {err}");
+        }
     }
 }

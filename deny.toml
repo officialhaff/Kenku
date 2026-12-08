@@ -46,7 +46,11 @@ wildcards = "allow"
 deny = []
 
 [advisories]
-# The advisories job in .github/workflows/ci.yml is informational, so this stays permissive here.
+# Blocking since the security audit (SECURITY-AUDIT.md, S-4): a new RUSTSEC
+# *vulnerability* in the tree stops the build. The advisory database also reports
+# `unmaintained`/`unsound` entries, which stay warnings on purpose - they are
+# transitive, several of them are Linux-only and none of them is in a code path
+# that ships (see S-15). Anything ignored here needs a comment saying why.
 ignore = []
 
 [sources]

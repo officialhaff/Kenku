@@ -319,7 +319,6 @@ fn open_dsp(app: tauri::AppHandle) {
 
 fn main() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .manage(Soundboard::new())
         .manage(app_settings::Settings::new("soundboard"))
         .setup(|app| {

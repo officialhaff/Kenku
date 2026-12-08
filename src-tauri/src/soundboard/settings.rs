@@ -107,6 +107,9 @@ impl Settings {
     }
 
     /// Settings are a convenience: a failed write is ignored on purpose.
+    ///
+    /// Written atomically - the panel and a second instance can save at the same
+    /// time (SECURITY-AUDIT.md, S-12).
     pub fn save(&self) {
         let Some(path) = path() else {
             return;
@@ -115,7 +118,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(&path, text);
+            crate::app_settings::write_atomic(&path, &text);
         }
     }
 }

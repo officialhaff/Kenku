@@ -28,6 +28,7 @@ use crate::audio::channels::{InputChannelMode, fold_frame};
 use crate::audio::dsp::{DspChain, DspCommand, DspState, DspStatus, MAX_DSP_SLOTS};
 use crate::audio::effects::EffectKind;
 use crate::audio::host::{HostManager, VstIo, VstStatus};
+use crate::audio::trust;
 use crate::audio::rt;
 
 /// Preferred sample rate. Many VST plugins assume it, and 48 kHz is what most
@@ -245,6 +246,9 @@ pub struct AudioEngine {
     /// picker while the pipeline is stopped (`start_mic_monitor`). It lives in
     /// its own lock, so opening or closing it never blocks the pipeline.
     mic_monitor: Mutex<Option<MicMonitor>>,
+    /// Plugins the user has picked themselves; a preset may only restore those
+    /// (see `audio/trust.rs` and `SECURITY-AUDIT.md`, S-2).
+    trust: trust::Trust,
 }
 
 struct EngineInner {
@@ -333,6 +337,7 @@ impl AudioEngine {
             // the sound of a session that never touched the slider.
             monitor_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             mic_monitor: Mutex::new(None),
+            trust: trust::Trust::load(),
         }
     }
 
@@ -581,8 +586,15 @@ impl AudioEngine {
         // Stopping is a natural checkpoint: keep the plugin settings on disk so
         // the rack comes back the way it was.
         self.vst.save_all();
-        let mut inner = self.inner.lock();
-        teardown(&mut inner);
+        {
+            let mut inner = self.inner.lock();
+            teardown(&mut inner);
+        }
+        // Otherwise the host process outlives the pipeline and keeps the loaded
+        // plugins (their native code, their memory) and the shared mapping alive
+        // until the app quits (SECURITY-AUDIT.md, S-20). `start()` brings it back
+        // and restores the chain from the per-slot snapshots.
+        self.vst.shutdown();
         Ok(())
     }
 
@@ -789,7 +801,23 @@ impl AudioEngine {
     }
 
     pub fn load_vst(&self, slot: usize, path: &str) -> Result<(), String> {
-        self.vst.load(slot, path)
+        self.vst.load(slot, path)?;
+        // Picking a plugin in the list is the explicit action that allows presets
+        // to restore it later (see `audio/trust.rs`, SECURITY-AUDIT.md S-2).
+        if self.trust.trust(path) {
+            eprintln!("[vst] '{path}' is now trusted, presets may restore it");
+        }
+        Ok(())
+    }
+
+    /// True when the user has loaded this very plugin by hand before.
+    pub fn plugin_trusted(&self, path: &str) -> bool {
+        self.trust.is_trusted(path)
+    }
+
+    /// How many plugins the trust list remembers (About tab, diagnostics).
+    pub fn trusted_plugin_count(&self) -> usize {
+        self.trust.len()
     }
 
     pub fn remove_vst(&self, slot: usize) -> Result<(), String> {

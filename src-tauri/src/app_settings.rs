@@ -179,6 +179,11 @@ impl Appearance {
                 COLOR_TOKENS.contains(&token.as_str()) && is_hex_color(value)
             })
             .collect();
+        // The wallpaper is a *file name* inside `wallpapers/`, never a path: the
+        // field lives in a plain JSON file and `Path::join` with an absolute path
+        // (or a `..` segment) reads any file on the disk otherwise
+        // (SECURITY-AUDIT.md, S-7).
+        self.wallpaper = self.wallpaper.filter(|name| is_plain_file_name(name));
         self.wallpaper_blur = self.wallpaper_blur.min(WALLPAPER_BLUR_MAX);
         self.wallpaper_dim = self.wallpaper_dim.min(WALLPAPER_DIM_MAX);
         if !WALLPAPER_FITS.contains(&self.wallpaper_fit.as_str()) {
@@ -260,6 +265,18 @@ fn is_hex_color(value: &str) -> bool {
     matches!(digits.len(), 3 | 6 | 8) && digits.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
+/// True for a bare file name (`wallpaper.png`), false for anything that could
+/// step out of the wallpapers folder (`..\..\x`, `C:\Windows\win.ini`, `a/b`).
+fn is_plain_file_name(name: &str) -> bool {
+    let path = Path::new(name);
+    !name.is_empty()
+        && !name.contains(['/', '\\', ':'])
+        && path.components().count() == 1
+        && path.file_name().is_some()
+        && name != "."
+        && name != ".."
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -322,6 +339,10 @@ impl AppSettings {
     }
 
     /// Settings are small and written on every change, so a crash cannot lose them.
+    ///
+    /// Written through [`write_atomic`]: both windows (and a second instance, see
+    /// `lib.rs`) save the same file, and a torn write would lose every setting at
+    /// once.
     pub fn save(&self) {
         let Some(path) = path() else {
             return;
@@ -330,8 +351,27 @@ impl AppSettings {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(&path, text);
+            write_atomic(&path, &text);
         }
+    }
+}
+
+/// Writes `text` to `path` through a sibling `.tmp` file and a rename.
+///
+/// A crash - or two processes writing at the same time - can then never leave a
+/// truncated file behind: a reader sees either the old content or the new one,
+/// never half of it.
+pub fn write_atomic(path: &Path, text: &str) {
+    let temp = path.with_extension("tmp");
+    if std::fs::write(&temp, text).is_err() {
+        // A read-only folder or a locked file: keep the previous behaviour so this
+        // failure mode does not become a new one.
+        let _ = std::fs::write(path, text);
+        return;
+    }
+    if std::fs::rename(&temp, path).is_err() {
+        let _ = std::fs::remove_file(&temp);
+        let _ = std::fs::write(path, text);
     }
 }
 
@@ -372,6 +412,10 @@ pub struct Snapshot {
     /// (`crate::autostart`) rather than stored here: Task Manager can flip it too,
     /// and the tray's tick and this switch have to agree with what Windows will do.
     pub autostart: bool,
+    /// `Some("user-writable")` when the startup entry points into a folder other
+    /// programs can write to (`Downloads`, `Desktop`, `%TEMP%`, ...). The page
+    /// turns the code into a sentence (SECURITY-AUDIT.md, S-18).
+    pub autostart_risk: Option<&'static str>,
     pub app: AppInfo,
 }
 
@@ -415,6 +459,7 @@ impl Settings {
             bindings: settings.bindings,
             language: settings.language,
             autostart: autostart::is_enabled(),
+            autostart_risk: autostart::risk(),
             app: AppInfo {
                 name: APP_NAME,
                 author: APP_AUTHOR,
@@ -569,6 +614,11 @@ impl Settings {
     /// would mean widening the security scope of both applications for a background.
     pub fn wallpaper_data_url(&self) -> Option<String> {
         let name = self.inner.lock().appearance.wallpaper.clone()?;
+        // Defence in depth: `sanitized()` already dropped anything that is not a
+        // bare file name, but this is the line that actually opens the file.
+        if !is_plain_file_name(&name) {
+            return None;
+        }
         let bytes = std::fs::read(wallpaper_dir()?.join(&name)).ok()?;
         let mime = match name.rsplit_once('.').map(|(_, ext)| ext) {
             Some("jpg") | Some("jpeg") => "image/jpeg",
@@ -860,6 +910,29 @@ mod tests {
             settings.presets.get("Broken").map(|look| look.theme.as_str()),
             Some("dark"),
             "a broken theme inside a preset falls back too"
+        );
+    }
+
+    #[test]
+    fn the_wallpaper_must_be_a_plain_file_name() {
+        // The field sits in a plain JSON file and is joined onto the wallpapers
+        // folder, so anything with a separator or a drive letter is dropped on load
+        // (SECURITY-AUDIT.md, S-7).
+        let traversal: AppSettings =
+            serde_json::from_str(r#"{"appearance":{"wallpaper":"../../Desktop/secret.txt"}}"#)
+                .expect("parse");
+        assert_eq!(traversal.sanitized().appearance.wallpaper, None);
+
+        let absolute: AppSettings =
+            serde_json::from_str(r#"{"appearance":{"wallpaper":"C:\\Windows\\win.ini"}}"#)
+                .expect("parse");
+        assert_eq!(absolute.sanitized().appearance.wallpaper, None);
+
+        let plain: AppSettings =
+            serde_json::from_str(r#"{"appearance":{"wallpaper":"wallpaper.png"}}"#).expect("parse");
+        assert_eq!(
+            plain.sanitized().appearance.wallpaper.as_deref(),
+            Some("wallpaper.png")
         );
     }
 

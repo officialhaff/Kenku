@@ -16,6 +16,59 @@ use serde::{Deserialize, Serialize};
 // behind by an older build is never reused.
 pub const SHM_ID: &str = "kenku_vst_shm_v2";
 pub const INPUT_EVENT: &str = "kenku_vst_input_event_v2";
+
+/// Environment variables that carry the *per session* object names to the host.
+///
+/// The names used to be constants, which meant any process of the same user could
+/// open the mapping (`FILE_MAP_WRITE`) or the event and inject audio, blank the
+/// header or pre-create a section of the wrong size (see `SECURITY-AUDIT.md`,
+/// S-9). A fresh suffix per launch makes the object unguessable, and the host is
+/// told the name through its own environment.
+pub const SHM_ENV: &str = "KENKU_VST_SHM";
+pub const EVENT_ENV: &str = "KENKU_VST_EVENT";
+
+/// Maximum number of channels the host accepts from the shared header.
+pub const MAX_CHANNELS: usize = 8;
+/// Maximum block size the host accepts from the shared header. Anything bigger is
+/// treated as a broken/hostile header instead of being allocated.
+pub const MAX_BLOCK_FRAMES: usize = 8192;
+
+/// Object name for this session: the constant plus the creator's pid.
+pub fn session_shm_id() -> String {
+    format!("{SHM_ID}-{}", std::process::id())
+}
+
+/// Event name for this session, same scheme.
+pub fn session_event_id() -> String {
+    format!("{INPUT_EVENT}-{}", std::process::id())
+}
+
+/// The mapping name the host must use: whatever the parent put in the
+/// environment, falling back to the legacy constant when the host is started by
+/// hand (developer tooling, tests).
+pub fn mapping_name_from_env() -> String {
+    std::env::var(SHM_ENV).unwrap_or_else(|_| SHM_ID.to_string())
+}
+
+/// The input-event name, same rule.
+pub fn event_name_from_env() -> String {
+    std::env::var(EVENT_ENV).unwrap_or_else(|_| INPUT_EVENT.to_string())
+}
+
+/// True when the values in the shared header are plausible.
+///
+/// Both sides use this: the parent refuses to publish a configuration the host
+/// would reject, and the host refuses a header that asks for a multi-megabyte
+/// block (`block_size = 4 000 000` used to be accepted, see S-9).
+pub fn header_is_sane(sample_rate: u32, channels: u32, block_size: u32) -> bool {
+    if channels == 0 || channels as usize > MAX_CHANNELS {
+        return false;
+    }
+    if block_size == 0 || block_size as usize > MAX_BLOCK_FRAMES {
+        return false;
+    }
+    (8_000..=384_000).contains(&sample_rate)
+}
 pub const MAGIC: u32 = 0x4B45_4E4B; // "KENK"
 pub const VERSION: u32 = 2;
 /// Maximum number of plugin slots the host keeps (indices 0..MAX_SLOTS).

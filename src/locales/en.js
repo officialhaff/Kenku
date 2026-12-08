@@ -388,6 +388,8 @@ export default {
   "settings.autostartNote":
     "The same switch as the tray menu's \"{trayEntry}\" entry - both read one value from Windows, so Task Manager's Startup tab agrees too.",
   "settings.autostartFailed": "Could not change the startup entry: {error}",
+  "settings.autostartRisk":
+    "Heads-up: the app starts from a folder other programs can write to (Downloads, Desktop or a temporary folder). Anything that can write there runs at every sign-in - move Kenku to %LOCALAPPDATA%\\Programs or install it with the setup.",
 
   // --- Appearance ----------------------------------------------------------
   "settings.theme": "Theme",

@@ -98,6 +98,8 @@ struct Inner {
     entries: Vec<library::SoundEntry>,
     /// Ids whose PCM has already been handed to the player.
     loaded: HashSet<u32>,
+    /// Bytes those decoded sounds occupy right now (see [`DECODED_BUDGET_BYTES`]).
+    loaded_bytes: usize,
     master: f32,
     /// Headphone volume of the local monitor - independent of `master`, so a sound
     /// can be loud in the cable and pleasant in the user's ears.
@@ -120,6 +122,14 @@ struct Inner {
 pub struct Soundboard {
     inner: Mutex<Inner>,
 }
+
+/// How much decoded audio the panel keeps in memory.
+///
+/// Every sound the user has played stays decoded (`player.rs` keeps one slot per
+/// id), so without a budget a folder of long files would grow until Windows starts
+/// swapping (`SECURITY-AUDIT.md`, S-5). 512 MB is a few minutes of stereo material
+/// - far more than a soundboard needs.
+const DECODED_BUDGET_BYTES: usize = 512 * 1024 * 1024;
 
 impl Soundboard {
     pub fn new() -> Self {
@@ -167,6 +177,7 @@ impl Soundboard {
                 player: None,
                 entries,
                 loaded: HashSet::new(),
+                loaded_bytes: 0,
                 master: settings.master,
                 monitor_gain: settings.monitor_gain,
                 latency: None,
@@ -276,6 +287,7 @@ impl Soundboard {
             inner.player = None;
             // The decoded PCM belongs to the old stream's sample rate.
             inner.loaded.clear();
+            inner.loaded_bytes = 0;
         }
         self.open()
     }
@@ -400,7 +412,9 @@ impl Soundboard {
             let mut inner = self.inner.lock();
             let incoming = paths.into_iter().filter(|path| {
                 let candidate = Path::new(path);
-                library::is_audio(candidate) && candidate.is_file()
+                // A UNC path would make Windows authenticate against a server just
+                // because a sound is in the list (SECURITY-AUDIT.md, S-5).
+                library::is_audio(candidate) && library::is_local(candidate) && candidate.is_file()
             });
             // Merge into the path list first, then append only the tail: the
             // entries before it keep their ids.
@@ -434,6 +448,7 @@ impl Soundboard {
             }
             let player = inner.player.clone();
             inner.loaded.clear();
+            inner.loaded_bytes = 0;
             if let Some(player) = player {
                 player.lock().reset();
             }
@@ -521,8 +536,23 @@ impl Soundboard {
 
         if need_load {
             let pcm = decode::decode_stereo(Path::new(&path), rate)?;
+            let bytes = pcm.len() * std::mem::size_of::<f32>();
+            // Everything the user has played stays decoded, so a folder of long
+            // files would grow until Windows starts swapping. Crossing the budget
+            // drops the whole cache - one command, nothing to do on the audio
+            // thread - and the sound is decoded again on the next click
+            // (SECURITY-AUDIT.md, S-5).
+            if self.inner.lock().loaded_bytes + bytes > DECODED_BUDGET_BYTES {
+                eprintln!("[soundboard] decoded cache over its budget, dropping it");
+                player.lock().reset();
+                let mut inner = self.inner.lock();
+                inner.loaded.clear();
+                inner.loaded_bytes = 0;
+            }
             player.lock().add(id, pcm)?;
-            self.inner.lock().loaded.insert(id);
+            let mut inner = self.inner.lock();
+            inner.loaded.insert(id);
+            inner.loaded_bytes += bytes;
         }
         player.lock().load(id)
     }

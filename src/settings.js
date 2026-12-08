@@ -396,6 +396,13 @@ function renderGeneral(pane) {
       }),
     ),
   );
+
+  // A startup entry that points into `Downloads` is a logon-time code execution
+  // hook for every process that can write there (SECURITY-AUDIT.md, S-18). The
+  // backend answers with a code, the sentence lives in the locale files.
+  if (snapshot?.autostart && snapshot?.autostart_risk) {
+    pane.append(hint(t("settings.autostartRisk")));
+  }
 }
 
 /// The language picker: every language `src/i18n.js` knows, in its own name.

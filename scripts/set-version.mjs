@@ -128,5 +128,9 @@ stampPackageLock("package-lock.json");
 stampCargoToml("src-tauri/Cargo.toml");
 stampCargoLock("src-tauri/Cargo.lock");
 stampJson("src-tauri/tauri.conf.json");
+// The panel is a Tauri application of its own with its own config; leaving its
+// version behind used to ship an exe whose file version (0.9.0) disagreed with the
+// product it belongs to, which only confuses incident reports.
+stampJson("src-tauri/soundboard/tauri.conf.json");
 
 console.log(`[set-version] ${changed} file(s) updated to ${version}`);

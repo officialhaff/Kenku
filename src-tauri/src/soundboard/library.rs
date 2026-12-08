@@ -55,7 +55,7 @@ pub fn entry(id: u32, path: &Path, hotkey: Option<String>) -> SoundEntry {
     }
 }
 
-/// True when the file looks like a sound we are willing to hand to the decoder.
+/// True when `path` looks like a sound we are willing to hand to the decoder.
 pub fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -67,6 +67,23 @@ pub fn is_audio(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// True when `path` lives on a local disk.
+///
+/// A UNC path (`\\server\share\a.mp3`) makes Windows authenticate against that
+/// server the moment the file is touched - the NTLM hash goes on the wire - and
+/// playing a sound is exactly such a touch (`SECURITY-AUDIT.md`, S-5). Mapped
+/// drives (`Z:\...`) stay allowed: they are ordinary disk paths.
+pub fn is_local(path: &Path) -> bool {
+    match path.components().next() {
+        Some(std::path::Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), std::path::Prefix::Disk(_))
+        }
+        // A relative path carries no prefix; it is resolved against the current
+        // directory, which is local enough for the callers here.
+        _ => true,
+    }
+}
+
 /// Every sound under `root`, sorted by folder and name.
 ///
 /// Errors are per entry, never fatal: a folder the user cannot read (system
@@ -74,6 +91,12 @@ pub fn is_audio(path: &Path) -> bool {
 pub fn scan(root: &Path) -> Result<Vec<PathBuf>, String> {
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
+    }
+    if !is_local(root) {
+        return Err(format!(
+            "{}: network folders are not supported - copy the sounds to a local disk",
+            root.display()
+        ));
     }
 
     let mut found: Vec<(String, String, PathBuf)> = Vec::new();

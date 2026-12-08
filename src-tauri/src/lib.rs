@@ -198,8 +198,47 @@ fn save_routing(
     .save()
 }
 
+/// Name of the per-user mutex that makes this a single-instance application.
+///
+/// `Local\` keeps it inside the session, so two Windows users never block each
+/// other.
+const INSTANCE_MUTEX: &str = "Local\\kenku-single-instance";
+
+/// True when this process is the only `kenku.exe` in the session.
+///
+/// A named mutex is the cheapest reliable answer on Windows: the second process
+/// sees `ERROR_ALREADY_EXISTS`, tells the running instance to come forward
+/// (`ipc::SECOND_INSTANCE`) and exits. Two instances used to fight over the audio
+/// devices, spawn two panels and overwrite each other's `settings.json`
+/// (SECURITY-AUDIT.md, S-12).
+fn claim_single_instance() -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    let name: Vec<u16> = INSTANCE_MUTEX
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    match unsafe { CreateMutexW(None, true, PCWSTR(name.as_ptr())) } {
+        // The handle is leaked on purpose: the mutex has to live exactly as long as
+        // this process, and closing it would let the next launch in.
+        Ok(_handle) => (unsafe { GetLastError() }) != ERROR_ALREADY_EXISTS,
+        // No mutex at all (an unusual token, say): behave like a normal start
+        // instead of refusing to run.
+        Err(_) => true,
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // A second copy would fight over the audio devices and rewrite the same files.
+    // It only pokes the running instance, which then does what a fresh start does.
+    if !claim_single_instance() {
+        ipc::fire(ipc::SECOND_INSTANCE);
+        return;
+    }
+
     let mut sys = System::new();
     // Warm up the CPU counters so the first reading is meaningful.
     let pids: Vec<Pid> = sysinfo::get_current_pid().into_iter().collect();
@@ -210,7 +249,6 @@ pub fn run() {
     );
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .manage(AudioEngine::new())
         .manage(app_settings::Settings::new("dsp"))
         .manage(tray::QuitRequested::default())
@@ -243,6 +281,18 @@ pub fn run() {
             // same thing the tray icon does, fade included.
             let handle = app.handle().clone();
             ipc::listen(ipc::SHOW_MAIN, move || tray::show_window(&handle));
+
+            // A second launch of `kenku.exe` fires this and exits (see
+            // `claim_single_instance`). The running instance then does what a fresh
+            // start does - bring the panel up - and falls back to its own window if
+            // the panel cannot start.
+            let handle = app.handle().clone();
+            ipc::listen(ipc::SECOND_INSTANCE, move || {
+                if let Err(err) = show_soundboard(&handle) {
+                    eprintln!("[app] second instance: {err}");
+                    tray::show_window(&handle);
+                }
+            });
 
             // The window is created hidden: paint it with the colour the saved theme
             // gives `html` before it can appear, because the config's

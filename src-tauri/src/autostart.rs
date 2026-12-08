@@ -14,7 +14,7 @@
 //! already brings the panel up and leaves the DSP window in the tray - exactly what
 //! a normal start does, so no special "startup" mode is needed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
@@ -55,6 +55,43 @@ fn main_exe() -> Option<PathBuf> {
 fn command_line() -> Result<String, String> {
     let exe = main_exe().ok_or_else(|| "kenku.exe was not found next to this program".to_string())?;
     Ok(format!("\"{}\"", exe.display()))
+}
+
+/// True when `exe` sits in a folder that any process of this user can write to.
+///
+/// The startup entry is a "run this at every logon" instruction, so pointing it at
+/// something like `Downloads` or `Desktop` turns every process able to write there
+/// into a logon-time code execution (`SECURITY-AUDIT.md`, S-18). The entry still
+/// works - the user asked for it - but the UI is told to warn.
+fn is_user_writable(exe: &Path) -> bool {
+    let Some(dir) = exe.parent() else {
+        return false;
+    };
+    let dir = dir.to_string_lossy().to_ascii_lowercase();
+    let mut risky: Vec<String> = vec![std::env::temp_dir().to_string_lossy().to_ascii_lowercase()];
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        let home = PathBuf::from(home).to_string_lossy().to_ascii_lowercase();
+        for name in [
+            "\\downloads",
+            "\\desktop",
+            "\\documents",
+            "\\appdata\\local\\temp",
+            "\\appdata\\roaming",
+        ] {
+            risky.push(format!("{home}{name}"));
+        }
+    }
+    risky
+        .iter()
+        .any(|root| dir == *root || dir.starts_with(&format!("{root}\\")))
+}
+
+/// `Some("user-writable")` when the folder the app would start from is one that
+/// other programs of this user can write to. The UI turns the code into a
+/// sentence in the current language.
+pub fn risk() -> Option<&'static str> {
+    let exe = main_exe()?;
+    is_user_writable(&exe).then_some("user-writable")
 }
 
 /// True when the Run entry exists and points at this installation.

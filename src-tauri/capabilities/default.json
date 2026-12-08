@@ -1,10 +1,10 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
+  "description": "Main window: the UI only listens for events and reads app metadata. `invoke` of the app's own commands needs no permission at all.",
   "windows": ["main"],
   "permissions": [
-    "core:default",
-    "opener:default"
+    "core:event:default",
+    "core:app:default"
   ]
 }

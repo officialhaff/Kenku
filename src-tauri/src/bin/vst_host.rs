@@ -39,8 +39,10 @@ use kenku_lib::audio::rt;
 use kenku_lib::audio::shared::*;
 use kenku_lib::audio::vst_state;
 
-/// Maximum number of audio channels supported by the host.
-const MAX_CHANNELS: usize = 8;
+// `MAX_CHANNELS` and `MAX_BLOCK_FRAMES` come from `kenku_lib::audio::shared`
+// (glob-imported above), so the parent and the host agree on the limits and the
+// parent refuses to publish a configuration outside them.
+
 /// Blocks processed per wake-up before yielding to the control messages.
 const MAX_BLOCKS_PER_WAKE: usize = 4;
 /// How often `effEditIdle` is called on open editors (DAWs use ~30-60 Hz).
@@ -145,10 +147,27 @@ impl Default for GuiSlot {
 fn open_shared() -> Shared {
     use shared_memory::ShmemConf;
 
-    let shmem = ShmemConf::new()
-        .os_id(SHM_ID)
-        .open()
-        .expect("failed to open shared memory mapping");
+    // The name is per session and comes from the environment (see
+    // `kenku_lib::audio::shared::SHM_ENV`); the old constant is only a fallback
+    // for a host that was started by hand.
+    let name = mapping_name_from_env();
+    let shmem = match ShmemConf::new().os_id(&name).open() {
+        Ok(shmem) => shmem,
+        Err(err) => {
+            eprintln!("[vst-host] could not open the '{name}' mapping: {err:?}");
+            std::process::exit(2);
+        }
+    };
+    // A mapping that is smaller than our layout would put the ring buffers outside
+    // the view: the first audio block would then touch unmapped memory
+    // (SECURITY-AUDIT.md, S-9). Refuse it instead.
+    if shmem.len() < TOTAL_SIZE {
+        eprintln!(
+            "[vst-host] '{name}' is {} bytes, the layout needs {TOTAL_SIZE}",
+            shmem.len()
+        );
+        std::process::exit(2);
+    }
     let base = shmem.as_ptr();
     // Keep the mapping alive for the whole process lifetime.
     std::mem::forget(shmem);
@@ -171,9 +190,13 @@ fn send_event(event: &HostEvent) {
 }
 
 /// Opens the cross-process input event (created by the main app).
+///
+/// The name is per session (`kenku_lib::audio::shared::EVENT_ENV`); falling back
+/// to the old constant keeps a hand-started host working.
 fn open_input_event() -> Option<HANDLE> {
+    let name = event_name_from_env();
     unsafe {
-        let name = to_wide(INPUT_EVENT);
+        let name = to_wide(&name);
         OpenEventW(EVENT_ALL_ACCESS, false, PCWSTR(name.as_ptr())).ok()
     }
 }
@@ -290,29 +313,37 @@ fn audio_loop(
         while let Ok(msg) = ctrl_rx.try_recv() {
             match msg {
                 CtrlMsg::Add { slot, runtime } => {
-                    if let Some(old) = chain[slot].replace(runtime) {
-                        // Destroying a plugin can block; do it on the GUI thread.
-                        let _ = gui_tx.send(GuiMsg::Reap(old));
+                    if let Some(state) = chain.get_mut(slot) {
+                        if let Some(old) = state.replace(runtime) {
+                            // Destroying a plugin can block; do it on the GUI thread.
+                            let _ = gui_tx.send(GuiMsg::Reap(old));
+                        }
                     }
                 }
                 CtrlMsg::Remove { slot } => {
-                    if let Some(mut runtime) = chain[slot].take() {
+                    if let Some(Some(mut runtime)) = chain.get_mut(slot).map(Option::take) {
                         runtime.suspend();
                         let _ = gui_tx.send(GuiMsg::Reap(runtime));
                     }
                 }
                 CtrlMsg::SetParam { slot, index, value } => {
-                    if let Some(runtime) = &mut chain[slot] {
-                        runtime
-                            .plugin
-                            .get_parameter_object()
-                            .set_parameter(index, value);
+                    if let Some(runtime) = chain.get_mut(slot).and_then(Option::as_mut) {
+                        // Clamp against the plugin's own parameter count: an index
+                        // it does not have is anything from a no-op to a crash
+                        // inside the plugin (SECURITY-AUDIT.md, S-13).
+                        let count = runtime.plugin.get_info().parameters.max(0);
+                        if (0..count).contains(&index) {
+                            runtime
+                                .plugin
+                                .get_parameter_object()
+                                .set_parameter(index, value);
+                        }
                     }
                 }
                 CtrlMsg::Dump { slot, reply } => {
                     // One-shot, user-initiated (moving/removing a plugin), so the
                     // small allocation here is acceptable even on this thread.
-                    let values = chain[slot].as_mut().map(|runtime| {
+                    let values = chain.get_mut(slot).and_then(Option::as_mut).map(|runtime| {
                         let count = runtime.plugin.get_info().parameters.max(0);
                         let params = runtime.plugin.get_parameter_object();
                         (0..count)
@@ -326,7 +357,9 @@ fn audio_loop(
 
         let channels = shared.channels() as usize;
         let frames = shared.block_size() as usize;
-        if channels == 0 || channels > MAX_CHANNELS || frames == 0 {
+        // The header is shared with another process: refuse anything implausible
+        // instead of allocating a block buffer for it (SECURITY-AUDIT.md, S-9).
+        if channels == 0 || channels > MAX_CHANNELS || frames == 0 || frames > MAX_BLOCK_FRAMES {
             wait_for_event(&event, 2);
             shared.host_heartbeat();
             continue;
@@ -460,6 +493,38 @@ fn gui_thread(
     }
 }
 
+/// Adds the plugin's own folder to the DLL search path.
+///
+/// `SetDefaultDllDirectories` (see `main`) removes `PATH` and the current
+/// directory from the search order - that is the point - but it also means a
+/// plugin can no longer find the libraries that ship next to it. This puts back
+/// exactly one folder: the one the user picked the plugin from.
+fn add_plugin_directory(plugin_path: &str) {
+    use std::sync::Mutex;
+    use windows::Win32::System::LibraryLoader::AddDllDirectory;
+
+    static ADDED_DIRECTORIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    let Some(directory) = Path::new(plugin_path).parent() else {
+        return;
+    };
+    let directory = directory.to_string_lossy().into_owned();
+    {
+        let mut added = match ADDED_DIRECTORIES.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if added.iter().any(|known| known.eq_ignore_ascii_case(&directory)) {
+            return;
+        }
+        added.push(directory.clone());
+    }
+    let wide: Vec<u16> = directory.encode_utf16().chain(std::iter::once(0)).collect();
+    // The cookie is leaked on purpose: the folder has to stay searchable for as
+    // long as any plugin loaded from it is alive.
+    let _ = unsafe { AddDllDirectory(PCWSTR(wide.as_ptr())) };
+}
+
 fn load_plugin(
     slot: usize,
     path: &str,
@@ -476,6 +541,10 @@ fn load_plugin(
 
     close_editor(slot, slots);
     slots[slot] = GuiSlot::default();
+
+    // Only this plugin's folder becomes searchable for its dependencies (see
+    // `add_plugin_directory`).
+    add_plugin_directory(path);
 
     let mut loader = match PluginLoader::load(Path::new(path), Arc::clone(host)) {
         Ok(loader) => loader,
@@ -694,6 +763,20 @@ fn main() {
     // Audio work must win against background application load.
     rt::boost_current_process();
 
+    // Remove `PATH` and the current directory from the DLL search order before
+    // anything is loaded: a planted `msvcp140.dll` next to the app (or in a
+    // `PATH` directory) would otherwise run inside this process
+    // (SECURITY-AUDIT.md, S-11). Plugins still find the libraries that ship next
+    // to them - `load_plugin` adds their own folder back, one folder per plugin.
+    unsafe {
+        use windows::Win32::System::LibraryLoader::{
+            SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        };
+        if let Err(err) = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) {
+            eprintln!("[vst-host] could not restrict the DLL search path: {err}");
+        }
+    }
+
     let shared = Arc::new(open_shared());
     shared.set_host_ready(true);
     send_event(&HostEvent::Ready {
@@ -782,7 +865,16 @@ fn main() {
                 }
             }
             HostCommand::SetParam { slot, index, value } => {
-                let _ = ctrl_tx.send(CtrlMsg::SetParam { slot, index, value });
+                if slot < MAX_SLOTS {
+                    let _ = ctrl_tx.send(CtrlMsg::SetParam { slot, index, value });
+                } else {
+                    // The audio thread indexes its chain directly; an out-of-range
+                    // slot used to panic there and kill the whole host
+                    // (SECURITY-AUDIT.md, S-8). Say so instead.
+                    send_event(&HostEvent::Error {
+                        message: "slot out of range".to_string(),
+                    });
+                }
             }
             HostCommand::SaveState { slot } => {
                 if slot < MAX_SLOTS {

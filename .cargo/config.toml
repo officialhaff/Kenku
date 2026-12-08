@@ -1,0 +1,14 @@
+# Cargo settings for the shipped Windows binaries.
+#
+# This file is read for every `cargo` invocation that starts in the repository
+# root - which is how the npm scripts and the release workflow run it
+# (`cargo build --manifest-path src-tauri/Cargo.toml`).
+#
+# `/guard:cf` turns on Control Flow Guard. It is cheap and it is exactly the right
+# mitigation for an application that by design loads third-party native code (the
+# VST2 plugins): it makes a corrupted indirect call inside a plugin much harder to
+# turn into code execution (SECURITY-AUDIT.md, S-17). Verify a built binary with
+# `Get-PEHeader`-style tooling or the release checklist in the audit report:
+# `DllCharacteristics` must contain 0x4000.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/guard:cf"]

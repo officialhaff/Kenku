@@ -4,6 +4,14 @@ name: Release
 # workflow by hand and give it a version: the tag is created for the current
 # commit. The tag is the single source of truth - the manifests are stamped with
 # it before the build, so the exe metadata always matches the release.
+#
+# Security notes (SECURITY-AUDIT.md, S-3/S-4/S-18):
+#   * every action is pinned by commit SHA - a moved tag cannot run new code in a
+#     workflow that is allowed to publish a release;
+#   * building and publishing are separate jobs: only `publish` gets
+#     `contents: write`, and it runs in the `release` environment;
+#   * the release ships `SHA256SUMS.txt`, the only integrity check available until
+#     the binaries are Authenticode-signed.
 
 on:
   push:
@@ -15,8 +23,9 @@ on:
         required: true
         type: string
 
+# The workflow as a whole needs nothing but reading; `publish` asks for more.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -27,11 +36,18 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  windows:
-    name: Windows x64
+  build:
+    name: Windows x64 (build)
     runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Resolve the version
         id: version
@@ -45,20 +61,20 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Releasing Kenku $version"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       # The Tauri CLI that `tauri build` runs is an npm dependency.
       - name: Install the build tooling
         run: npm ci
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       # Caches src-tauri/target. The first run compiles ~450 crates; later runs
       # only rebuild kenku itself.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
           key: windows-release
@@ -92,12 +108,9 @@ jobs:
         run: npm run portable
 
       # The installer (`bundle.targets` is `nsis` in `tauri.conf.json`): one `.exe`
-      # that a user double-clicks. It puts `kenku.exe`, `kenku-vst-host.exe` and
-      # `kenku-soundboard.exe` into `C:\Program Files\Kenku`, creates the Start Menu
-      # shortcut and registers an uninstaller - i.e. the permanent folder the three
-      # binaries live in. Cargo has nothing left to compile here (the release build
-      # above is reused), so this is the bundling step plus a one-time download of
-      # NSIS and its plugins.
+      # that a user double-clicks. Cargo has nothing left to compile here (the
+      # release build above is reused), so this is the bundling step plus a
+      # one-time download of NSIS and its plugins.
       - name: Build the installer
         run: npm run tauri build
 
@@ -108,46 +121,86 @@ jobs:
       - name: Check the uninstaller hook
         run: npm run nsis:check
 
+      # The installer and the portable zip must contain the *same* helpers: both
+      # are copied out of `target/release`, but at different moments
+      # (SECURITY-AUDIT.md, S-18).
+      - name: Check that every copy of a helper is the same build
+        run: npm run artifacts:check
+
+      # The only integrity check a user has until the binaries are signed.
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem kenku-portable-*-win64.zip) + @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)
+          if ($files.Count -eq 0) { throw "nothing to checksum" }
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash
+            "$hash  $($file.Name)"
+          }
+          $lines | Out-File SHA256SUMS.txt -Encoding ascii
+          Get-Content SHA256SUMS.txt
+
       - name: Upload the build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: kenku-${{ steps.version.outputs.version }}-win64
           path: |
             kenku-portable-${{ steps.version.outputs.version }}-win64.zip
             src-tauri/target/release/bundle/nsis/*-setup.exe
+            SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish the release
-        uses: softprops/action-gh-release@v2
+
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only this job may write to the repository, and only after the build passed.
+    permissions:
+      contents: write
+    environment: release
+    steps:
+      - name: Download the built files
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          tag_name: v${{ steps.version.outputs.version }}
+          name: kenku-${{ needs.build.outputs.version }}-win64
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: v${{ needs.build.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: Kenku v${{ steps.version.outputs.version }}
+          name: Kenku v${{ needs.build.outputs.version }}
           # A pre-release suffix (0.2.0-beta.1) marks the release as such.
-          prerelease: ${{ contains(steps.version.outputs.version, '-') }}
+          prerelease: ${{ contains(needs.build.outputs.version, '-') }}
           generate_release_notes: true
           files: |
-            kenku-portable-${{ steps.version.outputs.version }}-win64.zip
-            src-tauri/target/release/bundle/nsis/*-setup.exe
+            kenku-portable-${{ needs.build.outputs.version }}-win64.zip
+            *-setup.exe
+            SHA256SUMS.txt
           body: |
             Windows x64. Two downloads, same program:
 
-            * **Installer** - `Kenku_${{ steps.version.outputs.version }}_x64-setup.exe`.
+            * **Installer** - `Kenku_${{ needs.build.outputs.version }}_x64-setup.exe`.
               Double-click it and follow the wizard. It installs `kenku.exe`,
               `kenku-vst-host.exe` and `kenku-soundboard.exe` into
               `C:\Program Files\Kenku`, adds a Start Menu shortcut and an entry in
               *Apps & features* (with an uninstaller). Windows asks for
               administrator rights once, because `Program Files` is a machine-wide
               folder.
-            * **Portable** - unzip `kenku-portable-${{ steps.version.outputs.version }}-win64.zip`
+            * **Portable** - unzip `kenku-portable-${{ needs.build.outputs.version }}-win64.zip`
               anywhere and run `kenku.exe`. **Keep `kenku-vst-host.exe` and
               `kenku-soundboard.exe` in the same folder** - the first hosts the VST2
               plugins in a separate process (a crashing plugin cannot take the app
               down), the second is the sound panel (its own window and its own audio
-              streams). Without the VST host everything still works but the VST panel
-              reports `host: not found`; without the panel the `Soundboard` tab cannot
-              start.
+              streams). Unpack it somewhere only you can write - not `Downloads` if
+              you plan to let it start with Windows.
+
+            `SHA256SUMS.txt` lists the SHA-256 of both files; check it with
+            `Get-FileHash <file> -Algorithm SHA256`. The binaries are not
+            Authenticode-signed yet.
 
             Settings never live next to the executables, so an update - by the
             installer or by replacing the portable files - keeps everything:

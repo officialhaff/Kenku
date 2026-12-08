@@ -48,7 +48,10 @@ impl Routing {
             std::fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
         }
         let text = serde_json::to_string_pretty(self).map_err(|err| err.to_string())?;
-        std::fs::write(&path, text).map_err(|err| format!("{}: {err}", path.display()))
+        // Both windows may write this file; a torn write would leave neither with a
+        // usable routing (SECURITY-AUDIT.md, S-12).
+        crate::app_settings::write_atomic(&path, &text);
+        Ok(())
     }
 }
 

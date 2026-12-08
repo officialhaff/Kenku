@@ -3,9 +3,10 @@
 ;
 ; The uninstaller already asks one question - *Delete the application data* - and
 ; Tauri's own block for it removes the WebView2 profile
-; (`%LOCALAPPDATA%\com.user.kenku`). Everything the *user* configured lives one
-; directory over, in `%LOCALAPPDATA%\kenku`: `settings.json`, `routing.json`,
-; `soundboard.json`, `presets/`, `vst-state/` and `wallpapers/`. Without this
+; (`%LOCALAPPDATA%\io.github.officialhaff.kenku`). Everything the *user*
+; configured lives one directory over, in `%LOCALAPPDATA%\kenku`: `settings.json`,
+; `routing.json`, `soundboard.json`, `presets/`, `vst-state/` and `wallpapers/`.
+; Without this
 ; hook that folder survived an uninstall, so somebody who ticked the box to get
 ; rid of Kenku still had a settings file (and the wallpapers) on disk.
 ;
@@ -37,6 +38,11 @@
     ; `/r` takes the presets, the plugin state and the wallpapers with it: an
     ; orphaned `presets/` next to a deleted `settings.json` would be the worst of
     ; both worlds.
+    ;
+    ; Only *this* profile is cleaned: the uninstaller runs as whoever started it
+    ; (usually the user who installed the app), so the data of *other* Windows
+    ; users on the same machine stays where it is - deleting it would be both
+    ; surprising and unreachable for us without enumerating profiles.
     RmDir /r "${KENKU_DATA_DIR}"
   ${EndIf}
 !macroend

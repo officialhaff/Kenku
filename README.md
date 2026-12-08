@@ -596,7 +596,8 @@ plugin state and wallpapers are in `%LOCALAPPDATA%\kenku`, so both an update and
 a reinstall keep them. The uninstaller asks before it throws them away - the
 **Delete the application data** check box on its confirmation page removes
 `%LOCALAPPDATA%\kenku` (and the WebView2 profile Tauri owns,
-`%LOCALAPPDATA%\com.user.kenku`); unticked, both stay. Unattended uninstalls get
+`%LOCALAPPDATA%\io.github.officialhaff.kenku`); unticked, both stay. Unattended
+uninstalls get
 the same switch explicitly: `uninstall.exe /S /DELETEAPPDATA`
 (`src-tauri/nsis/installer-hooks.nsh`, wired through
 `bundle > windows > nsis > installerHooks`; `npm run nsis:check` compiles that
@@ -687,10 +688,17 @@ The workflow:
 5. runs the bundler (`npm run tauri build`), which turns the same release
    binaries into `kenku_<version>_x64-setup.exe` - no second compile, only the
    NSIS download on the first run,
-6. uploads the zip and the installer as workflow artifacts and attaches both to
-   the release, with generated release notes.
+6. runs `npm run artifacts:check`, which fails if the installer and the portable
+   zip would be built from *different* helper binaries (they are copied out of
+   `target/release` at different moments - `SECURITY-AUDIT.md`, S-18),
+7. writes `SHA256SUMS.txt` for the zip and the installer (the only integrity
+   check until the binaries are Authenticode-signed, S-3),
+8. uploads the zip, the installer and the checksums as workflow artifacts and
+   attaches all three to the release, with generated release notes.
 
-A version with a suffix (`0.2.0-beta.1`) is published as a pre-release. The
+Building and publishing are separate jobs: only the publish job gets
+`contents: write`, and every action is pinned by commit SHA (`SECURITY-AUDIT.md`,
+S-4). A version with a suffix (`0.2.0-beta.1`) is published as a pre-release. The
 workflow can also be started by hand (*Actions → Release → Run workflow*); it then
 creates the tag at the current commit. `npm run version:set` is a convenience
 only - the workflow re-stamps the tag either way.
@@ -741,6 +749,42 @@ unattended - the microphone is routed there at unity gain.
 The diagnostics panel in the app shows the estimated latency, the negotiated
 sample rate/block size and the number of xruns/dropped samples, which makes
 glitches measurable instead of guesswork.
+
+## Security
+
+The application handles a live microphone and loads third-party native code
+(VST2 plugins), so its security posture is written down instead of assumed:
+
+* **`SECURITY.md`** - how to report a vulnerability, what is in scope (and what
+  is not), and which hardening is in place.
+* **`SECURITY-AUDIT.md`** - the full audit: threat model, findings
+  (`S-1`…`S-20`), the dynamic tests behind them, and what was done about each
+  one.
+
+Practically, the app is built so that a page-level bug is not instantly fatal:
+
+* both windows run under a strict CSP (`script-src 'self'`, no `unsafe-eval`, no
+  network in `connect-src`), and the capability file grants nothing but
+  `core:event`/`core:app`, so the UI cannot ask for files, a shell or a browser;
+* a plugin is only loaded from an absolute path on a local disk that really
+  exports the VST2 entry point, and a **preset may only restore plugins you have
+  picked yourself at least once** (that pick is what fills
+  `%LOCALAPPDATA%\kenku\trusted-plugins.json`);
+* the VST host runs in its own process, with `asInvoker` in the manifest, Control
+  Flow Guard on, `PATH` removed from the DLL search order, per-session shared
+  memory names and a validated shared-memory header;
+* the release pipeline pins its actions by commit SHA, fails on a new RUSTSEC
+  advisory, and publishes `SHA256SUMS.txt`.
+
+### Verifying a download
+
+```powershell
+Get-FileHash .\kenku-portable-<version>-win64.zip -Algorithm SHA256
+Select-String -Path .\SHA256SUMS.txt -Pattern 'portable'
+```
+
+The binaries are not Authenticode-signed yet, so the checksum on the release page
+is the only integrity check - compare it with a second source when you can.
 
 ## Notes
 

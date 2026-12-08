@@ -33,6 +33,11 @@ pub const SHOW_SOUNDBOARD: &str = "Local\\kenku-show-soundboard";
 pub const SETTINGS_CHANGED_DSP: &str = "Local\\kenku-settings-dsp";
 /// The same for the panel (`app_settings::watch`).
 pub const SETTINGS_CHANGED_PANEL: &str = "Local\\kenku-settings-panel";
+/// Fired by a *second* launch of `kenku.exe`: "bring the app up, I am leaving".
+///
+/// The app is a single instance (see `lib.rs`); the second process only has to
+/// poke the running one, which then does exactly what a fresh start does.
+pub const SECOND_INSTANCE: &str = "Local\\kenku-second-instance";
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -83,21 +88,34 @@ where
 
 /// Finds a helper executable that ships next to this one.
 ///
-/// The same walk `HostManager::host_path` does for the VST host: look next to the
-/// executable first (`target/debug`, the portable folder, the install dir), then
-/// up to five directories up - that is where `cargo` puts binaries relative to a
-/// dev build.
+/// In **release** builds only the folder of the running executable is searched -
+/// walking up the tree means a file planted one level above the app (a portable
+/// copy in `Downloads`, say) would be executed (SECURITY-AUDIT.md, S-10). Debug
+/// builds walk up to five levels because `cargo` puts the binaries in
+/// subdirectories of `target/<profile>`.
 pub fn sibling_binary(name: &str) -> Option<PathBuf> {
-    let mut dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    for _ in 0..5 {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if !dir.pop() {
-            break;
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+
+    let next_to_exe = dir.join(name);
+    if next_to_exe.is_file() {
+        return Some(next_to_exe);
+    }
+
+    #[cfg(debug_assertions)]
+    {
+        let mut dir = dir.to_path_buf();
+        for _ in 0..5 {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+            if !dir.pop() {
+                break;
+            }
         }
     }
+
     None
 }
 

@@ -9,6 +9,7 @@ pub mod pe;
 pub mod preset;
 pub mod rt;
 pub mod shared;
+pub mod trust;
 pub mod vst_state;
 
 use std::collections::HashSet;
@@ -329,6 +330,23 @@ pub async fn load_preset(
         for slot in &preset.slots {
             if slot.slot >= shared::MAX_SLOTS {
                 warnings.push(format!("slot {} is out of range", shared::slot_no(slot.slot)));
+                continue;
+            }
+            // A preset is a JSON file anybody can write, so it may only restore a
+            // plugin the user has picked themselves at least once: that click is
+            // what put the file into the trust list (`audio/trust.rs`). Everything
+            // else is reported instead of executed (SECURITY-AUDIT.md, S-2).
+            if !engine.plugin_trusted(&slot.path) {
+                let name = if slot.name.trim().is_empty() {
+                    &slot.path
+                } else {
+                    &slot.name
+                };
+                warnings.push(format!(
+                    "slot {}: {name} is not trusted yet - add it once in the plugin \
+                     list to let presets use it",
+                    shared::slot_no(slot.slot)
+                ));
                 continue;
             }
             if !std::path::Path::new(&slot.path).exists() {

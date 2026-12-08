@@ -1,0 +1,38 @@
+# Keeps the supply chain current (SECURITY-AUDIT.md, S-4/S-15).
+#
+# Dependabot also updates the commit SHAs the workflows pin: it rewrites the
+# `uses: owner/action@<sha> # vX` lines, so pinning by SHA does not mean freezing.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(rust)"
+    # One PR for the routine bumps keeps the queue readable; a major version still
+    # arrives on its own.
+    groups:
+      rust-minor:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "deps(npm)"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(actions)"
+    groups:
+      actions:
+        patterns: ["*"]
