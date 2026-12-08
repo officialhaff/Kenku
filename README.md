@@ -664,9 +664,10 @@ git push origin main --tags
 The workflow:
 
 1. takes the version from the tag (`v` is optional),
-2. stamps it into `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`
-   and `src-tauri/tauri.conf.json`, so the exe's Windows file version and the
-   release always match even if the manifests were not bumped,
+2. stamps it into `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`,
+   `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`, so the exe's Windows
+   file version and the release always match even if the manifests were not
+   bumped,
 3. builds `kenku-vst-host`, `kenku-soundboard` and `kenku` in release (`--locked`)
    and stages the helpers for `bundle.externalBin`,
 4. runs `npm run portable` (`scripts/make-portable.mjs`) to assemble

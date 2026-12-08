@@ -1,4 +1,5 @@
-// Stamps one version into every manifest that ends up in the shipped binary.
+// Stamps one version into every manifest that ends up in the shipped binary -
+// and into the one that only describes the build tooling.
 //
 //   node scripts/set-version.mjs 0.2.0        # or `npm run version:set 0.2.0`
 //
@@ -8,6 +9,10 @@
 // release workflow runs this with the tag name, so `git tag v0.2.0 && git push
 // --tags` is enough - a mismatch between the tag and the manifests would
 // otherwise ship an exe labelled with an older version.
+//
+// `package-lock.json` is stamped as well, although `npm ci` does not compare its
+// root version: it sat at the version of the day the lock was created (`0.1.0`)
+// for a year, which is exactly how a lock file starts looking like dead weight.
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -86,7 +91,40 @@ function stampCargoLock(relativePath) {
   changed += 1;
 }
 
+/** `package-lock.json` mirrors the root name/version twice: in the top-level
+ *  fields and in the `packages[""]` entry. Rewritten as a whole (a regex would
+ *  have to tell those two apart from the `version` of every dependency), and
+ *  `JSON.stringify` with two spaces is byte-for-byte what npm writes, so the diff
+ *  stays two lines. */
+function stampPackageLock(relativePath) {
+  const path = join(root, relativePath);
+  if (!existsSync(path)) {
+    console.log(`[set-version] ${relativePath}: not present, skipped`);
+    return;
+  }
+  const source = readFileSync(path, "utf8");
+  const lock = JSON.parse(source);
+  const rootEntry = lock.packages?.[""];
+  if (lock.version === version && (!rootEntry || rootEntry.version === version)) {
+    console.log(`[set-version] ${relativePath}: already ${version}`);
+    return;
+  }
+  lock.version = version;
+  if (rootEntry) {
+    rootEntry.version = version;
+  }
+  // `core.autocrlf` checks these files out with CRLF on Windows while the
+  // repository stores LF, so keep whichever end-of-line the file already uses:
+  // rewriting it as LF would touch every line the next time Git normalizes it.
+  const eol = source.includes("\r\n") ? "\r\n" : "\n";
+  const text = JSON.stringify(lock, null, 2).replace(/\n/g, eol);
+  writeFileSync(path, `${text}${eol}`);
+  console.log(`[set-version] ${relativePath}: stamped ${version}`);
+  changed += 1;
+}
+
 stampJson("package.json");
+stampPackageLock("package-lock.json");
 stampCargoToml("src-tauri/Cargo.toml");
 stampCargoLock("src-tauri/Cargo.lock");
 stampJson("src-tauri/tauri.conf.json");
