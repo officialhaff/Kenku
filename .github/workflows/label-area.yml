@@ -1,0 +1,73 @@
+name: Label the issue by area
+
+# The Area dropdown in the issue forms is the only tag a reporter can choose, and GitHub does not
+# apply a label per dropdown answer. This workflow reads that one answer and adds the matching
+# `area:*` label, so a new issue arrives already filed. Everything else (needs-info, confirmed, ...)
+# stays a maintainer decision.
+#
+# Delete this file if you would rather label by hand - nothing else depends on it.
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: label-area-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  area:
+    name: Area -> area:*
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read the Area answer
+        id: area
+        env:
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          # An issue form renders every answer as "### <label>" followed by the answer, so the block
+          # between "### Area" and the next "### " is the dropdown value.
+          answer=$(printf '%s\n' "$BODY" \
+            | awk '/^### Area[[:space:]]*$/{inside=1; next} /^### /{inside=0} inside' \
+            | sed '/^[[:space:]]*$/d' \
+            | head -n 1)
+          echo "Area answer: '$answer'"
+
+          # Case-insensitive keyword match; the order matters only where two answers share a word.
+          lower=$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')
+          label=""
+          case "$lower" in
+            *"voice pipeline"*)       label="area:pipeline" ;;
+            *"dsp effects"*)          label="area:dsp" ;;
+            *"vst2"*)                 label="area:vst" ;;
+            *"soundboard"*)           label="area:soundboard" ;;
+            *"settings"*)             label="area:settings" ;;
+            *"window, tray"*)         label="area:windows" ;;
+            *"installer"*)            label="area:installer" ;;
+            *"building from source"*) label="area:build" ;;
+            *"documentation"*)        label="area:docs" ;;
+          esac
+
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          if [ -z "$label" ]; then
+            echo "No area label for this answer - leaving the issue to the maintainers."
+          fi
+
+      - name: Apply the label
+        if: ${{ steps.area.outputs.label != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          LABEL: ${{ steps.area.outputs.label }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          # The label has to exist before it can be attached. Create it once (see .github/LABELS.md
+          # for the intended colours) and ignore the race with a second editing run.
+          if ! gh label list --search "$LABEL" --json name --jq '.[].name' | grep -qx "$LABEL"; then
+            gh label create "$LABEL" --color ededed --description "Area: ${LABEL#area:}" || true
+          fi
+          gh issue edit "$NUMBER" --add-label "$LABEL"

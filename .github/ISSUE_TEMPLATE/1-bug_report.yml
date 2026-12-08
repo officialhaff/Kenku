@@ -1,0 +1,181 @@
+name: Bug report
+description: Something misbehaves - crackling audio, a plugin that will not load, a window or the tray acting up.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Three things first, because they decide whether it can be fixed at all:
+
+        * **Use the latest release** (or the latest `main`) - audio fixes land there first.
+        * **Search [open and closed issues](https://github.com/officialhaff/Kenku/issues?q=is%3Aissue)** before filing a new one.
+        * **Voice not arriving in Discord / OBS** is usually routing, not a bug: the
+          [routing section of the README](https://github.com/officialhaff/Kenku#sending-the-processed-voice-to-discord--obs)
+          covers it, and the *Setup help* form is the right place for that.
+
+        Kenku hosts **VST2 plugins only** and the soundboard has **no Opus decoder** - those are known
+        limits, not bugs. Write in English or Russian; the answer comes in the language you used.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of the app is it? The answer also picks the `area:*` label.
+      options:
+        - "Voice pipeline (microphone -> DSP -> monitor / virtual cable)"
+        - "Built-in DSP effects rack"
+        - "VST2 plugins (kenku-vst-host, plugin window, scanning)"
+        - "Soundboard panel (sounds, hotkeys, mic passthrough)"
+        - "Settings, theme, background, language"
+        - "Window, tray, autostart, closing / quitting"
+        - "Installer, portable zip, release build"
+        - "Building from source (cargo, npm scripts, tests)"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Kenku version
+      description: "`Settings -> About` shows it (the release tag is equally fine). Not the WebView2 or Windows version."
+      placeholder: "2.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is it installed?
+      options:
+        - "Installer (NSIS setup .exe)"
+        - "Installer (WiX .msi)"
+        - "Portable zip (kenku-portable-*-win64.zip)"
+        - "Built from source - release build (`npm run build` / `npm run dev:release`)"
+        - "Built from source - dev build (`npm run dev` / `npm run dev:fast`)"
+        - "`cargo run` or plain `npm run tauri dev`"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows version
+      options:
+        - "Windows 11 - 24H2 or newer"
+        - "Windows 11 - 23H2 or older"
+        - "Windows 10 - 22H2"
+        - "Windows 10 - older"
+        - "Windows Server / VM / other (say which below)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: Audio setup
+      description: >-
+        Required for anything that involves sound: which **Microphone**, **Monitor** and **Virtual output**
+        are selected, the endpoints' sample rate (Sound -> Properties -> Advanced), the **Audio buffer**
+        setting, the **Input channels** choice, and the cable driver if one is in the path
+        (VB-CABLE, VoiceMeeter). `scripts/audio-endpoints.ps1` prints everything Windows exposes.
+      placeholder: |
+        Microphone: fifine Microphone (2 ch, 48 kHz)
+        Monitor: none ("Hear myself" off)
+        Virtual output: CABLE Input (VB-Audio Virtual Cable), 2 ch, 48 kHz
+        Audio buffer: 512 samples
+        Input channels: mix
+    validations:
+      required: false
+
+  - type: input
+    id: plugin
+    attributes:
+      label: VST plugin involved
+      description: >-
+        If a plugin is part of the problem: name, version and vendor, and whether it works in a DAW on the
+        same machine. VST3 plugins cannot be hosted by Kenku at all.
+      placeholder: "ValhallaSupermassive 2.0.0 - its editor never opens (the same plugin opens in Reaper)"
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered, starting from a fresh launch of the application. Say whether the pipeline was running (`Start`).
+      placeholder: |
+        1. Start Kenku and pick the devices above
+        2. Add slot #1 and load ValhallaSupermassive into it
+        3. Click the slot to open the editor
+        4. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happens instead?
+      description: >-
+        Quote the exact text the app printed (status line, `host: not found`, an error in a card) and what
+        you heard: crackle, dropouts, one channel silent, nothing on the cable, a beep every N seconds...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: >-
+        The right-hand panel of the DSP window holds the numbers that turn a glitch into something
+        measurable: **Latency**, **Rate / block**, **Xruns**, **Sinks** (xruns / dropped / resync per
+        destination) and **Cable**. Paste them, plus anything the terminal printed (a panic, a log line)
+        if you started the app from `npm run dev` or `cargo run`. For the soundboard, paste its own
+        **Latency** / **Measure latency** result and the mute / drop counters next to the passthrough switch.
+      render: shell
+      placeholder: |
+        Latency 21.3 ms | Rate / block 48000 / 480 | Xruns 0
+        Monitor: speakers (xruns 0, dropped 0, resync 0)
+        CABLE Input (VB-Audio Virtual Cable): xruns 2, dropped 0, resync 1
+    validations:
+      required: false
+
+  - type: input
+    id: regression
+    attributes:
+      label: Did it work in an older version?
+      description: The last version in which it worked, if this is a regression.
+      placeholder: "worked in 1.8.0, broken since 2.0.0"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues (open and closed) and the README for this problem.
+          required: true
+        - label: I am running the latest release or the latest `main`.
+          required: true
+        - label: The steps above reproduce the problem on my machine (if it is intermittent, I said so).
+          required: true
+        - label: >-
+            Both binaries are up to date (`cargo build --bins` / `npm run dev`) - an outdated
+            `kenku-vst-host.exe` is detected on startup and disables the VST stage on purpose.
+          required: false
+        - label: >-
+            For audio problems I tried again with the **DSP effects** card switched off and with every VST
+            slot empty, and I mention the result above.
+          required: false
+        - label: >-
+            This is not a VST3 / Opus / plugin-licence problem - neither VST3 nor Opus is supported (see the
+            [README notes](https://github.com/officialhaff/Kenku#notes)).
+          required: false

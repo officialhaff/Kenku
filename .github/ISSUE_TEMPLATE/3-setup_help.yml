@@ -1,0 +1,102 @@
+name: Setup help
+description: It is not a crash - you are not sure how to route the voice, pick devices or get a result in a call.
+title: "[Help]: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is for "how do I make it work" questions: Discord/OBS routing, a microphone that only
+        arrives on one channel, latency that feels too high, the soundboard in a game.
+
+        Most of these are answered by the
+        [README](https://github.com/officialhaff/Kenku#sending-the-processed-voice-to-discord--obs) -
+        the checklist at the bottom is that section turned into boxes to tick. If the app crashes, a
+        plugin refuses to load or the audio glitches, the **Bug report** form is the right one instead.
+
+  - type: dropdown
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      options:
+        - "Send the changed voice to Discord"
+        - "Send the changed voice to OBS / a stream"
+        - "Use the soundboard hotkeys in a game"
+        - "Pick a microphone from an audio interface (one channel of a stereo pair)"
+        - "Lower the latency, or get rid of crackling"
+        - "Understand Monitor vs Virtual output / \"Hear myself\""
+        - "Start with Windows, the tray, the two windows"
+        - "Something else (explain below)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: Current setup
+      description: >-
+        Microphone, Monitor, Virtual output as Kenku shows them, the apps that have to hear the voice, and
+        the cable driver (VB-CABLE, VoiceMeeter, ...). `scripts/audio-endpoints.ps1` lists every endpoint
+        Windows knows, including the disabled and unplugged ones.
+      placeholder: |
+        Kenku: Microphone = fifine (USB), Monitor = none, Virtual output = CABLE Input
+        Discord: input device = CABLE Output
+        Windows: CABLE Input set to 48000 Hz / 24 bit
+    validations:
+      required: true
+
+  - type: textarea
+    id: result
+    attributes:
+      label: What happens now?
+      description: >-
+        What you hear, what the other application receives, and what the panel says - e.g. the **Cable**
+        meter moves while you speak but Discord records silence.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: tried
+    attributes:
+      label: What have you already tried?
+      description: Tick what applies - the ones left unticked are usually the fix.
+      options:
+        - label: Turned off Noise Suppression (Krisp), Echo Cancellation and Automatic Gain Control in the other app.
+        - label: Set the cable endpoint to 48 kHz and 100 % volume in Windows sound settings.
+        - label: Switched "Hear myself" off while in a call (the cable keeps the voice).
+        - label: Turned the DSP pipeline off while the panel's "Mic through the panel" was on (two voices arrive unsynced otherwise).
+        - label: Picked a different **Audio buffer** size to compare.
+        - label: Rebuilt both binaries (`npm run dev` / `npm run build:host`) and the VST panel stopped complaining.
+        - label: Tried Monitor and Virtual output on their own (only one of them is required).
+        - label: Ran `scripts/audio-endpoints.ps1` to see what the drivers really expose.
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?
+      description: What you already tried that is not in the list, and what changed the result.
+    validations:
+      required: false
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics (optional but helpful)
+      description: >-
+        **Latency**, **Rate / block**, **Xruns**, **Cable** level from the right-hand panel; for the panel,
+        its **Measure latency** number and the mute / drop counters.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before submitting
+      options:
+        - label: >-
+            I read the README sections on routing, the soundboard and its latency measurement
+            ([README](https://github.com/officialhaff/Kenku)).
+          required: true
+        - label: I searched the existing issues (open and closed) for the same question.
+          required: true

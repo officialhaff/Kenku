@@ -1,8 +1,10 @@
 [package]
 name = "kenku"
 version = "2.0.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Real-time voice changer: microphone -> built-in DSP -> VST2 plugins -> monitor or a virtual cable"
+authors = ["Haff"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/officialhaff/Kenku"
 edition = "2024"
 default-run = "kenku"
 

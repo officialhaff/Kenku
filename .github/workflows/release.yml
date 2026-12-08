@@ -87,6 +87,9 @@ jobs:
           Copy-Item src-tauri/target/release/kenku.exe kenku-portable/
           Copy-Item src-tauri/target/release/kenku-vst-host.exe kenku-portable/
           Copy-Item src-tauri/target/release/kenku-soundboard.exe kenku-portable/
+          # The binaries are distributed under MIT OR Apache-2.0: both texts travel with them,
+          # so a portable copy stays compliant even when it leaves the repository.
+          Copy-Item LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-LICENSES.md kenku-portable/
           Get-ChildItem kenku-portable | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,2)}}
           Compress-Archive -Path kenku-portable -DestinationPath "kenku-portable-$version-win64.zip" -Force
           Write-Host "zip: $((Get-Item "kenku-portable-$version-win64.zip").Length / 1MB) MB"

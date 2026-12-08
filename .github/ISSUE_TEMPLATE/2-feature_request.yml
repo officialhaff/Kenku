@@ -1,0 +1,113 @@
+name: Feature request
+description: Suggest an effect, a setting, a workflow or a change in behaviour.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Kenku is a real-time voice changer, and three constraints decide what can be built:
+
+        1. **The audio path has a hard deadline** (one device period). Anything that runs per sample
+           in the worker thread has to be cheap, and an effect that needs lookahead pays for it in latency.
+        2. **Everything ships as three pure-Rust executables** - no C toolchain, no downloaded models,
+           no extra DLLs next to `kenku.exe`.
+        3. **Plugins live out of process** (`kenku-vst-host`), so "the plugin crashes the app" is
+           solved by a plugin, not by the code.
+
+        A request that says how it survives all three has a much better chance. Please also check the
+        existing issues and `DSP-EFFECTS.md` (the report on what could still be built) first.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of the app would change? The answer also picks the `area:*` label.
+      options:
+        - "Voice pipeline (microphone -> DSP -> monitor / virtual cable)"
+        - "Built-in DSP effects rack"
+        - "VST2 plugins (kenku-vst-host, plugin window, scanning)"
+        - "Soundboard panel (sounds, hotkeys, mic passthrough)"
+        - "Settings, theme, background, language"
+        - "Window, tray, autostart, closing / quitting"
+        - "Installer, portable zip, release build"
+        - "Documentation / README"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of change is it?
+      options:
+        - "A new built-in effect"
+        - "A new setting or option"
+        - "A change to existing behaviour"
+        - "Something for the soundboard panel"
+        - "A UI / visual change"
+        - "A new language"
+        - "Documentation"
+        - "Something else"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+      description: Describe the situation, not the solution yet. "I want X in a call and today I have to Y" is a good start.
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: What should it do?
+      description: >-
+        The behaviour you expect: where the control lives, what it is called, what happens when it is
+        changed and what a user sees. A rough sketch of the UI is welcome.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you tried
+      description: Existing effects or plugins, another app, a manual workaround - and why they are not enough.
+    validations:
+      required: false
+
+  - type: textarea
+    id: fit
+    attributes:
+      label: How it fits the architecture
+      description: >-
+        Rough latency cost (an effect that adds samples is a real cost), whether it can run 1:1 per channel
+        in the worker thread, whether it is pure Rust without a C toolchain or a bundled model, and whether
+        a VST2 plugin could do the job instead of the built-in chain.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: implement
+    attributes:
+      label: Would you implement it?
+      description: "No wrong answer - a good issue is useful on its own."
+      options:
+        - "No, I am just suggesting it"
+        - "Maybe, with some guidance in the issue"
+        - "Yes, I can open a pull request"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues and the README for this idea.
+          required: true
+        - label: >-
+            This is not "add VST3 support" or "add Opus playback" - both are limits of the crates the app
+            uses today, not of the code that would have to be written.
+          required: true

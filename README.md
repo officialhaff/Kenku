@@ -396,6 +396,9 @@ which is enough because a key is always a plain string.
 | `src/i18n.js` | the translation runtime both windows import: `t` / `tn` / `tOptional`, `data-i18n*` markup, the live switch |
 | `src/locales/en.js`, `src/locales/ru.js` | one file per language: every key, the plural forms, nothing else |
 | `scripts/check-i18n.mjs` | `npm run i18n:check`: key parity, placeholders, leftovers, markup that names a key |
+| `scripts/third-party-notices.mjs` | `npm run notices`: rebuilds `THIRD-PARTY-LICENSES.md` from the Windows dependency graph; `npm run notices:check` fails when the committed file is stale |
+| `deny.toml` | the license policy `cargo-deny` enforces (`licenses`, `bans`, `sources`) |
+| `THIRD-PARTY-LICENSES.md` | the notices that ship next to the executables (generated - do not edit by hand) |
 | `scripts/audio-endpoints.ps1` | prints every WASAPI endpoint Windows knows - enabled, disabled, unplugged - with its channel layout |
 | `app-icon.svg` | the square source `npm run tauri icon app-icon.svg` turns into the whole `src-tauri/icons` set |
 
@@ -622,7 +625,7 @@ The workflow:
    release always match even if the manifests were not bumped,
 3. builds `kenku-vst-host` and `kenku` in release (`--locked`) and stages the
    helper for `bundle.externalBin`,
-4. assembles `kenku-portable/` with the two executables and zips it as
+4. assembles `kenku-portable/` with the three executables and both license texts, and zips it as
    `kenku-portable-<version>-win64.zip`,
 5. uploads the zip as a workflow artifact and attaches it to the release, with
    generated release notes.
@@ -691,4 +694,29 @@ glitches measurable instead of guesswork.
   `DspEffect` implementation in `audio/effects.rs` - the chain, the picker, the
   sliders (generated from `ParamSpec`) and the presets pick it up without further
   changes.
+
+## License
+
+Kenku is licensed under either of
+
+* the Apache License, Version 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE))
+* the MIT license ([`LICENSE-MIT`](LICENSE-MIT))
+
+at your option - the same pair the Tauri crates and most of this dependency tree use. Unless you state
+otherwise, any contribution intentionally submitted for inclusion in this project is dual licensed the
+same way, without additional terms (`CONTRIBUTING.md` spells that out).
+
+The dependencies keep their own licenses: `symphonia` is MPL-2.0, `nnnoiseless` is BSD-3-Clause,
+`cpal` is Apache-2.0, `tauri` is Apache-2.0 OR MIT, and the rest is MIT or Apache-2.0. Nothing in the tree
+is GPL or AGPL, which is why either half of the dual license works for the binaries this project ships.
+Those notices travel with the binaries: [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md) is generated
+from the Windows dependency graph (`npm run notices`), verified in CI (`npm run notices:check`) and copied
+into `kenku-portable/` by the release workflow.
+
+`deny.toml` and `.github/workflows/ci.yml` keep both facts true: `cargo-deny` fails on a crate whose
+license is not on the allowlist, on an unknown registry or git source, and a separate job reports RUSTSEC
+advisories for the same graph.
+
+Kenku hosts VST2 plugins but is not affiliated with, endorsed by or licensed by Steinberg Media
+Technologies GmbH; VST is a trademark of Steinberg Media Technologies GmbH.
 

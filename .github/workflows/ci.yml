@@ -1,0 +1,83 @@
+name: Licenses
+
+# Two facts have to keep being true, and both can silently stop being true:
+#   1. the tree is dual licensed MIT OR Apache-2.0 - a single GPL crate dragged in by `cargo add`
+#      would break that for the shipped binaries (LICENSE-REPORT.md explains the tree);
+#   2. THIRD-PARTY-LICENSES.md, which travels with the installer and the portable zip, still matches
+#      the lock file.
+# Neither job builds the app - the tests stay where they are (`cargo test`, `npm run i18n:check`).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - "deny.toml"
+      - "scripts/third-party-notices.mjs"
+      - "THIRD-PARTY-LICENSES.md"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    paths:
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - "deny.toml"
+      - "scripts/third-party-notices.mjs"
+      - "THIRD-PARTY-LICENSES.md"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: licenses-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Blocking: this is the check that protects the dual license. `deny.toml` decides what is allowed;
+      # the manifest lives in src-tauri, so `--manifest-path` is what the action has to be given.
+      - name: Licenses, bans and sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          command: check
+          command-arguments: licenses bans sources
+          arguments: ""
+
+      # RUSTSEC advisories come and go with the dependency tree and the advisory database changes
+      # independently of this repository, so a red mark here is a nudge, not a blocked merge.
+      # It was green on the day it was added (`serde_json` was bumped 1.0.154 -> 1.0.157 for
+      # RUSTSEC-2026-0649 / -0650 / -0659).
+      - name: Advisories (informational)
+        continue-on-error: true
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          command: check
+          command-arguments: advisories
+          arguments: ""
+
+  notices:
+    name: THIRD-PARTY-LICENSES.md is current
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # The generator asks cargo for the Windows dependency graph and reads the license files of every
+      # crate, so the crates have to be in the registry cache first.
+      - name: Fetch the dependencies
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Regenerate and compare
+        run: npm run notices:check

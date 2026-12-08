@@ -2,6 +2,7 @@
   "name": "kenku",
   "private": true,
   "version": "2.0.0",
+  "license": "MIT OR Apache-2.0",
   "type": "module",
   "scripts": {
     "tauri": "tauri",
@@ -15,6 +16,8 @@
     "stage:host:fast": "node scripts/stage-host.mjs fast",
     "stage:host:debug": "node scripts/stage-host.mjs debug",
     "i18n:check": "node scripts/check-i18n.mjs",
+    "notices": "node scripts/third-party-notices.mjs",
+    "notices:check": "node scripts/third-party-notices.mjs --check",
     "version:set": "node scripts/set-version.mjs",
     "build": "npm run build:host:release && npm run stage:host && tauri build",
     "bundle:fast": "cargo build --manifest-path src-tauri/Cargo.toml --profile fast --bins"

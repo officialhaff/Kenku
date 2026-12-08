@@ -1,0 +1,20 @@
+# The chooser that appears on "New issue".
+#
+# `blank_issues_enabled: false` - everyone below Write access only sees the three forms, so a report
+# arrives with the fields the templates ask for instead of a one-line "не работает". Maintainers
+# (Write and up) still get the "Blank issue" entry, so nothing is blocked. Set it to `true` if you would
+# rather let people open an empty issue.
+blank_issues_enabled: false
+
+contact_links:
+  - name: README - build, routing, soundboard, known limits
+    url: https://github.com/officialhaff/Kenku/blob/main/README.md
+    about: How the pipeline works, how to send the voice to Discord/OBS, what the tray and the two windows do.
+
+  - name: How to run and build it
+    url: https://github.com/officialhaff/Kenku/blob/main/README.md#running-it-and-picking-an-optimization-level
+    about: npm run dev / dev:fast / dev:release, why kenku-vst-host.exe has to be rebuilt, cargo test.
+
+  - name: Releases (installer and portable zip)
+    url: https://github.com/officialhaff/Kenku/releases
+    about: Download the latest installer or kenku-portable-<version>-win64.zip before reporting a bug.
