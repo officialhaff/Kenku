@@ -9,7 +9,7 @@
 export default {
   // --- The window itself ----------------------------------------------------
   "app.titleDsp": "Kenku — Voice Changer",
-  "app.titlePanel": "kenku — soundboard",
+  "app.titlePanel": "Kenku — soundboard",
   "app.brandSub": "real-time voice changer",
   "app.brandSubPanel": "soundboard",
   "app.logoAria": "Kenku logo",

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "kenku-soundboard",
+  "productName": "Kenku Soundboard",
   "version": "0.9.0",
   "identifier": "com.user.kenku.soundboard",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "kenku soundboard",
+        "title": "Kenku Soundboard",
         "url": "soundboard.html",
         "width": 1040,
         "height": 760,

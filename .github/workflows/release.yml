@@ -43,11 +43,16 @@ jobs:
             throw "Invalid version '$raw' - expected something like v0.2.0"
           }
           "version=$version" >> $env:GITHUB_OUTPUT
-          Write-Host "Releasing kenku $version"
+          Write-Host "Releasing Kenku $version"
 
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: npm
+
+      # The Tauri CLI that `tauri build` runs is an npm dependency.
+      - name: Install the build tooling
+        run: npm ci
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -76,29 +81,33 @@ jobs:
       - name: Stage the helper binaries
         run: node scripts/stage-host.mjs release
 
-      - name: Build kenku
+      - name: Build Kenku
         run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin kenku
 
+      # `kenku-portable/` (the three executables + both license texts + the
+      # notices) and its zip. `npm run portable` is `scripts/make-portable.mjs`,
+      # the same script a developer runs locally, so the published zip and a
+      # local folder can never list different files.
       - name: Assemble kenku-portable
-        shell: pwsh
-        run: |
-          $version = '${{ steps.version.outputs.version }}'
-          New-Item -ItemType Directory -Force kenku-portable | Out-Null
-          Copy-Item src-tauri/target/release/kenku.exe kenku-portable/
-          Copy-Item src-tauri/target/release/kenku-vst-host.exe kenku-portable/
-          Copy-Item src-tauri/target/release/kenku-soundboard.exe kenku-portable/
-          # The binaries are distributed under MIT OR Apache-2.0: both texts travel with them,
-          # so a portable copy stays compliant even when it leaves the repository.
-          Copy-Item LICENSE-MIT, LICENSE-APACHE, THIRD-PARTY-LICENSES.md kenku-portable/
-          Get-ChildItem kenku-portable | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,2)}}
-          Compress-Archive -Path kenku-portable -DestinationPath "kenku-portable-$version-win64.zip" -Force
-          Write-Host "zip: $((Get-Item "kenku-portable-$version-win64.zip").Length / 1MB) MB"
+        run: npm run portable
+
+      # The installer (`bundle.targets` is `nsis` in `tauri.conf.json`): one `.exe`
+      # that a user double-clicks. It puts `kenku.exe`, `kenku-vst-host.exe` and
+      # `kenku-soundboard.exe` into `C:\Program Files\Kenku`, creates the Start Menu
+      # shortcut and registers an uninstaller - i.e. the permanent folder the three
+      # binaries live in. Cargo has nothing left to compile here (the release build
+      # above is reused), so this is the bundling step plus a one-time download of
+      # NSIS and its plugins.
+      - name: Build the installer
+        run: npm run tauri build
 
       - name: Upload the build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: kenku-portable-${{ steps.version.outputs.version }}-win64
-          path: kenku-portable-${{ steps.version.outputs.version }}-win64.zip
+          name: kenku-${{ steps.version.outputs.version }}-win64
+          path: |
+            kenku-portable-${{ steps.version.outputs.version }}-win64.zip
+            src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
           retention-days: 30
 
@@ -111,23 +120,40 @@ jobs:
           # A pre-release suffix (0.2.0-beta.1) marks the release as such.
           prerelease: ${{ contains(steps.version.outputs.version, '-') }}
           generate_release_notes: true
-          files: kenku-portable-${{ steps.version.outputs.version }}-win64.zip
+          files: |
+            kenku-portable-${{ steps.version.outputs.version }}-win64.zip
+            src-tauri/target/release/bundle/nsis/*-setup.exe
           body: |
-            Windows x64, portable build.
+            Windows x64. Two downloads, same program:
 
-            Unzip `kenku-portable-${{ steps.version.outputs.version }}-win64.zip` and run `kenku.exe`.
-            **Keep `kenku-vst-host.exe` and `kenku-soundboard.exe` in the same folder** -
-            the first hosts the VST2 plugins in a separate process (a crashing plugin
-            cannot take the app down), the second is the sound panel (its own window and
-            its own audio streams). Without the VST host everything still works but the
-            VST panel reports `host: not found`; without the panel the `Soundboard` tab
-            cannot start.
+            * **Installer** - `Kenku_${{ steps.version.outputs.version }}_x64-setup.exe`.
+              Double-click it and follow the wizard. It installs `kenku.exe`,
+              `kenku-vst-host.exe` and `kenku-soundboard.exe` into
+              `C:\Program Files\Kenku`, adds a Start Menu shortcut and an entry in
+              *Apps & features* (with an uninstaller). Windows asks for
+              administrator rights once, because `Program Files` is a machine-wide
+              folder.
+            * **Portable** - unzip `kenku-portable-${{ steps.version.outputs.version }}-win64.zip`
+              anywhere and run `kenku.exe`. **Keep `kenku-vst-host.exe` and
+              `kenku-soundboard.exe` in the same folder** - the first hosts the VST2
+              plugins in a separate process (a crashing plugin cannot take the app
+              down), the second is the sound panel (its own window and its own audio
+              streams). Without the VST host everything still works but the VST panel
+              reports `host: not found`; without the panel the `Soundboard` tab cannot
+              start.
+
+            Settings never live next to the executables, so an update - by the
+            installer or by replacing the portable files - keeps everything:
+            `%LOCALAPPDATA%\kenku` holds the settings, presets, plugin state and
+            wallpapers, and it is untouched by uninstalling.
 
             Requirements: Windows 10/11 x64 and the WebView2 runtime (preinstalled
-            on Windows 11 and on Windows 10 with Edge). Nothing else has to be
-            installed - the noise-reduction model is inside the exe.
+            on Windows 11 and on Windows 10 with Edge; the installer fetches it if it
+            is missing). Nothing else has to be installed - the noise-reduction model
+            is inside the exe.
 
             To send the processed voice to Discord or OBS, install
             [VB-CABLE](https://vb-audio.com/Cable/), pick it as **Virtual output**
             in Kenku and select `CABLE Output` as the microphone in the other
             application (disable its noise suppression / echo cancellation).
+

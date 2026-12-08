@@ -108,7 +108,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     let menu = Menu::with_items(app, &items)?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("kenku")
+        .tooltip("Kenku")
         .menu(&menu)
         // A single click on the icon opens the menu (the two windows and Quit
         // live there); a double click brings the DSP window back.

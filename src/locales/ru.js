@@ -7,7 +7,7 @@
 export default {
   // --- Само окно ------------------------------------------------------------
   "app.titleDsp": "Kenku — изменение голоса",
-  "app.titlePanel": "kenku — сэмплы",
+  "app.titlePanel": "Kenku — сэмплы",
   "app.brandSub": "изменение голоса в реальном времени",
   "app.brandSubPanel": "сэмплы",
   "app.logoAria": "Логотип Kenku",

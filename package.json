@@ -20,6 +20,7 @@
     "notices:check": "node scripts/third-party-notices.mjs --check",
     "version:set": "node scripts/set-version.mjs",
     "build": "npm run build:host:release && npm run stage:host && tauri build",
+    "portable": "node scripts/make-portable.mjs",
     "bundle:fast": "cargo build --manifest-path src-tauri/Cargo.toml --profile fast --bins"
   },
   "devDependencies": {

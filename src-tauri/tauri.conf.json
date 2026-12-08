@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "kenku",
+  "productName": "Kenku",
   "version": "2.0.0",
   "identifier": "com.user.kenku",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "kenku",
+        "title": "Kenku",
         "width": 1040,
         "height": 760,
         "minWidth": 720,
@@ -30,15 +30,33 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "publisher": "Haff",
     "copyright": "Copyright 2026 Haff",
+    "shortDescription": "Real-time voice changer with VST2 plugin hosting and a soundboard",
+    "longDescription": "Microphone -> built-in DSP -> VST2 plugins -> monitor or a virtual cable. Ships with a separate sound panel that plays files into the same cable.",
     "externalBin": ["binaries/kenku-vst-host", "binaries/kenku-soundboard"],
+    "resources": {
+      "../LICENSE-MIT": "LICENSE-MIT",
+      "../LICENSE-APACHE": "LICENSE-APACHE",
+      "../THIRD-PARTY-LICENSES.md": "THIRD-PARTY-LICENSES.md"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "perMachine",
+        "languages": ["English", "Russian"],
+        "compression": "lzma",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    }
   }
 }

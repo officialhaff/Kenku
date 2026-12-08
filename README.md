@@ -535,6 +535,7 @@ scripts below do that for you:
 | `npm run dev:fast` | `fast` (release codegen, no LTO) | measure real performance, still quick to rebuild |
 | `npm run dev:release` | `release` (LTO, 1 codegen unit, stripped) | final check, slowest to link |
 | `npm run build` | `release` + bundler | installer / distributable |
+| `npm run portable` | copies `release` | refresh `kenku-portable/` and its zip from the last release build |
 
 Notes:
 
@@ -561,20 +562,60 @@ npm run build   # release host -> staged as an external binary -> tauri build
 
 | Artifact | What it is |
 | --- | --- |
+| `src-tauri/target/release/bundle/nsis/*-setup.exe` | **installer** (NSIS), the one to hand to a user |
 | `src-tauri/target/release/kenku.exe` | the app itself |
 | `src-tauri/target/release/kenku-vst-host.exe` | helper process that hosts VST2 plugins |
 | `src-tauri/target/release/kenku-soundboard.exe` | the sound panel (a second Tauri application) |
-| `src-tauri/target/release/bundle/nsis/*-setup.exe` | installer (NSIS) |
-| `src-tauri/target/release/bundle/msi/*.msi` | installer (WiX) |
+
+`bundle.targets` is `nsis`, so `npm run build` ends with one file:
+`Kenku_<version>_x64-setup.exe`. A `.msi` (WiX) is still one flag away -
+`npm run tauri -- build --bundles msi` - it is just not the default: it needs the
+WiX toolset and every install elevates, while the NSIS bundle is the "double
+click, next, next, finish" one.
+
+The installer keeps the three executables in **one permanent folder** -
+`%ProgramFiles%\Kenku` (`bundle > windows > nsis > installMode: "perMachine"`,
+and `productName` is what names that folder). Note that `productName` is the
+*display* name only: the executables keep their cargo names (`kenku.exe`,
+`kenku-vst-host.exe`, `kenku-soundboard.exe`), so the scripts, the CI and the
+helper lookup are untouched by it.
+Nothing else is written there except the two license texts and
+`THIRD-PARTY-LICENSES.md` (`bundle.resources`), because the binaries are shipped
+under MIT OR Apache-2.0. The setup adds a Start Menu shortcut
+(`%ProgramData%\Microsoft\Windows\Start Menu\Programs\Kenku.lnk`), offers a
+desktop shortcut on its last page, registers `kenku` in *Apps & features* with
+`uninstall.exe`, and remembers the folder when a newer setup runs over an old
+install - so an upgrade is "run the new setup". An unattended install
+(`setup.exe /S`, optionally `/D=<dir>`) creates both shortcuts by itself.
+Settings are unaffected by either: they live in `%LOCALAPPDATA%\kenku`
+and never next to the executables. WebView2 is checked and downloaded by the
+installer if it is missing (`bundle > windows > webviewInstallMode`), and the
+wizard speaks English or Russian, whichever the OS uses.
+
+`installMode` is the one knob that decides where the folder is:
+
+| `installMode` | Folder | Notes |
+| --- | --- | --- |
+| `perMachine` (current) | `%ProgramFiles%\Kenku` | one UAC prompt, all users, folder contains only the program |
+| `currentUser` | `%LOCALAPPDATA%\Kenku` | no UAC prompt - but Windows is case-insensitive, so that *is* the settings folder (`%LOCALAPPDATA%\kenku` with `settings.json`, `presets/`, `vst-state/`, `wallpapers/`): program and data would share one directory |
 
 For a **portable** copy take all three executables and keep them in the same
 folder: `kenku-vst-host.exe` and `kenku-soundboard.exe` must sit next to
 `kenku.exe`, otherwise the app still starts but the VST stage stays disabled
 ("host: not found" in the panel) and the `Soundboard` tab cannot find the panel.
-`npm run build` stages the helpers as
+`npm run portable` produces exactly that folder - it copies the three exes and
+the license texts out of `src-tauri/target/release` and zips them as
+`kenku-portable-<version>-win64.zip`; add `--no-zip` (`npm run portable --
+--no-zip`) to only refresh the folder. It compiles nothing itself, so run
+`npm run build` first.
+
+Both ways land in the same place - the app looks for its helpers next to
+`current_exe()` (`audio::host::host_path`, `ipc::sibling_binary`), so an installed
+copy and an unzipped one behave identically and nothing in the code knows which
+one it is. `npm run build` stages the helpers as
 `src-tauri/binaries/<name>-<target-triple>.exe`, which is what
-`bundle.externalBin` in `tauri.conf.json` consumes - that is how the installers
-get them. `tauri-build` validates every entry, so a build without them fails
+`bundle.externalBin` in `tauri.conf.json` consumes - that is how the installer
+gets them. `tauri-build` validates every entry, so a build without them fails
 loudly instead of shipping a broken installer.
 
 The first release build is slow (LTO, one codegen unit). For daily use
@@ -601,9 +642,12 @@ cargo clean                    # everything
 ```
 
 `kenku-portable/` always keeps a ready-to-run copy of the last release build
-(`kenku.exe` + `kenku-vst-host.exe`), so cleaning the target directory never
-leaves you without a working app. The release workflow produces the very same
-folder and ships it as `kenku-portable-<version>-win64.zip`.
+(`kenku.exe`, `kenku-vst-host.exe`, `kenku-soundboard.exe` and the license
+texts), so cleaning the target directory never leaves you without a working app.
+`npm run portable` refreshes it (and `kenku-portable-<version>-win64.zip`) from
+whatever is in `src-tauri/target/release` - the release workflow runs the same
+script (`scripts/make-portable.mjs`), so the folder you test and the zip that is
+published list the same files.
 
 ## Releasing
 
@@ -623,12 +667,16 @@ The workflow:
 2. stamps it into `package.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`
    and `src-tauri/tauri.conf.json`, so the exe's Windows file version and the
    release always match even if the manifests were not bumped,
-3. builds `kenku-vst-host` and `kenku` in release (`--locked`) and stages the
-   helper for `bundle.externalBin`,
-4. assembles `kenku-portable/` with the three executables and both license texts, and zips it as
-   `kenku-portable-<version>-win64.zip`,
-5. uploads the zip as a workflow artifact and attaches it to the release, with
-   generated release notes.
+3. builds `kenku-vst-host`, `kenku-soundboard` and `kenku` in release (`--locked`)
+   and stages the helpers for `bundle.externalBin`,
+4. runs `npm run portable` (`scripts/make-portable.mjs`) to assemble
+   `kenku-portable/` with the three executables and both license texts and to zip
+   it as `kenku-portable-<version>-win64.zip`,
+5. runs the bundler (`npm run tauri build`), which turns the same release
+   binaries into `kenku_<version>_x64-setup.exe` - no second compile, only the
+   NSIS download on the first run,
+6. uploads the zip and the installer as workflow artifacts and attaches both to
+   the release, with generated release notes.
 
 A version with a suffix (`0.2.0-beta.1`) is published as a pre-release. The
 workflow can also be started by hand (*Actions → Release → Run workflow*); it then
@@ -647,7 +695,7 @@ only - the workflow re-stamps the tag either way.
 | Denoiser models | yes | `nnnoiseless` embeds `weights.rnn` (~85 KB) and `dfn3_rs` embeds the DeepFilterNet3 weights (5.3 MB) at compile time |
 | VST2 plugins | no | the user picks a folder to scan; without plugins it is a plain voice changer |
 | VB-Cable / VoiceMeeter | no | only for routing the voice into Discord/OBS; everything else works without it |
-| Internet | only for the first bundle | the bundler downloads NSIS and WiX once |
+| Internet | only for the first bundle | the bundler downloads NSIS (plus WiX, but only when a `.msi` is asked for) once; the installer itself only needs the network when WebView2 is missing |
 
 ### Tests
 
@@ -710,8 +758,9 @@ The dependencies keep their own licenses: `symphonia` is MPL-2.0, `nnnoiseless` 
 `cpal` is Apache-2.0, `tauri` is Apache-2.0 OR MIT, and the rest is MIT or Apache-2.0. Nothing in the tree
 is GPL or AGPL, which is why either half of the dual license works for the binaries this project ships.
 Those notices travel with the binaries: [`THIRD-PARTY-LICENSES.md`](THIRD-PARTY-LICENSES.md) is generated
-from the Windows dependency graph (`npm run notices`), verified in CI (`npm run notices:check`) and copied
-into `kenku-portable/` by the release workflow.
+from the Windows dependency graph (`npm run notices`), verified in CI (`npm run notices:check`), copied
+into `kenku-portable/` by the release workflow and installed next to the executables by the setup
+(`bundle.resources` in `tauri.conf.json`).
 
 `deny.toml` and `.github/workflows/ci.yml` keep both facts true: `cargo-deny` fails on a crate whose
 license is not on the allowlist, on an unknown registry or git source, and a separate job reports RUSTSEC
