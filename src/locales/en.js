@@ -9,7 +9,7 @@
 export default {
   // --- The window itself ----------------------------------------------------
   "app.titleDsp": "Kenku — Voice Changer",
-  "app.titlePanel": "Kenku — soundboard",
+  "app.titlePanel": "Kenku — Soundboard",
   "app.brandSub": "real-time voice changer",
   "app.brandSubPanel": "soundboard",
   "app.logoAria": "Kenku logo",
@@ -342,7 +342,7 @@ export default {
   "sound.play": "Play",
   "sound.pause": "Pause",
   "sound.next": "Next sound",
-  "sound.nothingSelected": "nothing selected",
+  "sound.nothingSelected": "-",
   "sound.positionAria": "Track position",
   "sound.stopTitle": "Stop the track",
   "sound.countNone": "no sounds",
