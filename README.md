@@ -686,7 +686,7 @@ glitches measurable instead of guesswork.
   (DeepFilterNet3, 30 ms). All of them report their share through `dsp_status`,
   and the latency in the side panel includes it. Tone, gate, limiter, ring mod,
   echo and reverb are delay free (the echo's dry path is untouched).
-* **DeepFilterNet3** (`dfn3_rs`, see `DFN-DENOISE-REPORT.md`) is pure Rust with the
+* **DeepFilterNet3** (`dfn3_rs`, pinned to an exact version in `Cargo.toml`) is pure Rust with the
   model compiled in (+5.3 MB to the binaries) and is a second, stronger denoiser
   next to RNNoise; it needs a 48 kHz pipeline and at any other rate passes the
   voice through untouched, which the UI spells out.

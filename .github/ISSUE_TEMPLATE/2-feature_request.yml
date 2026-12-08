@@ -16,7 +16,7 @@ body:
            solved by a plugin, not by the code.
 
         A request that says how it survives all three has a much better chance. Please also check the
-        existing issues and `DSP-EFFECTS.md` (the report on what could still be built) first.
+        existing issues (open and closed) before opening a new one.
 
   - type: dropdown
     id: area

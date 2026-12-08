@@ -2,7 +2,7 @@ name: Licenses
 
 # Two facts have to keep being true, and both can silently stop being true:
 #   1. the tree is dual licensed MIT OR Apache-2.0 - a single GPL crate dragged in by `cargo add`
-#      would break that for the shipped binaries (LICENSE-REPORT.md explains the tree);
+#      would break that for the shipped binaries (the README `## License` section explains the tree);
 #   2. THIRD-PARTY-LICENSES.md, which travels with the installer and the portable zip, still matches
 #      the lock file.
 # Neither job builds the app - the tests stay where they are (`cargo test`, `npm run i18n:check`).

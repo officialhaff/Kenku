@@ -17,8 +17,7 @@ dist-ssr
 *.local
 
 # Editor directories and files
-.vscode/*
-!.vscode/extensions.json
+.vscode/
 .idea
 .DS_Store
 *.suo
@@ -26,3 +25,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Analysis reports that live next to the code but are never published
+DFN-DENOISE-REPORT.md
+DSP-EFFECTS.md
+SOUNDBOARD-REPORT.md
+LICENSE-REPORT.md
+

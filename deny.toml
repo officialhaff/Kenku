@@ -1,7 +1,7 @@
 # cargo-deny - https://embarkstudios.github.io/cargo-deny/
 #
 # One sentence: nothing copyleft may sneak into the binaries that ship under MIT OR Apache-2.0.
-# The reasoning behind the current tree is in LICENSE-REPORT.md.
+# The current tree is MIT / Apache-2.0 / BSD / MPL-2.0 only; `README.md` -> `## License` says why.
 #
 # Run it from the repository root (the config is found next to the manifest or in its parents):
 #   cargo install cargo-deny --locked

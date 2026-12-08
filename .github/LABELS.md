@@ -16,7 +16,7 @@ gh label create "area:settings"  --color bfd4f2 --description "Settings, appeara
 gh label create "area:windows"   --color fef2c0 --description "Window, title bar, tray, autostart, fade / hook"
 gh label create "area:installer" --color fbca04 --description "Installer, portable zip, release workflow"
 gh label create "area:build"     --color b60205 --description "cargo / npm scripts, tests, build profiles"
-gh label create "area:docs"      --color 006b75 --description "README, DSP-EFFECTS.md and the other reports"
+gh label create "area:docs"      --color 006b75 --description "README, CONTRIBUTING and everything the project documents about itself"
 gh label create "needs-info"     --color e4e669 --description "Waiting for the reporter: diagnostics or setup missing"
 gh label create "needs-repro"    --color f9d0c4 --description "Not reproduced yet"
 gh label create "confirmed"      --color 0052cc --description "Reproduced by a maintainer"
