@@ -587,10 +587,21 @@ desktop shortcut on its last page, registers `kenku` in *Apps & features* with
 `uninstall.exe`, and remembers the folder when a newer setup runs over an old
 install - so an upgrade is "run the new setup". An unattended install
 (`setup.exe /S`, optionally `/D=<dir>`) creates both shortcuts by itself.
-Settings are unaffected by either: they live in `%LOCALAPPDATA%\kenku`
-and never next to the executables. WebView2 is checked and downloaded by the
-installer if it is missing (`bundle > windows > webviewInstallMode`), and the
-wizard speaks English or Russian, whichever the OS uses.
+WebView2 is checked and downloaded by the installer if it is missing
+(`bundle > windows > webviewInstallMode`), and the wizard speaks English or
+Russian, whichever the OS uses.
+
+Nothing the user configured lives next to the executables: settings, presets,
+plugin state and wallpapers are in `%LOCALAPPDATA%\kenku`, so both an update and
+a reinstall keep them. The uninstaller asks before it throws them away - the
+**Delete the application data** check box on its confirmation page removes
+`%LOCALAPPDATA%\kenku` (and the WebView2 profile Tauri owns,
+`%LOCALAPPDATA%\com.user.kenku`); unticked, both stay. Unattended uninstalls get
+the same switch explicitly: `uninstall.exe /S /DELETEAPPDATA`
+(`src-tauri/nsis/installer-hooks.nsh`, wired through
+`bundle > windows > nsis > installerHooks`; `npm run nsis:check` compiles that
+hook on its own and asserts the three cases - ticked, unticked, running as an
+update).
 
 `installMode` is the one knob that decides where the folder is:
 
@@ -713,6 +724,12 @@ cargo test --bin kenku-soundboard   # the panel's own tests (no device needed);
 #   the end-to-end one is opt-in and uses the same cable variable:
 #   cargo test --bin kenku-soundboard plays_a_file -- --nocapture
 ```
+
+Two checks need no compiler: `npm run i18n:check` compares the locale files, and
+`npm run nsis:check` compiles the uninstaller hook
+(`src-tauri/nsis/installer-hooks.nsh`) with `makensis` and asserts what it does to
+`%LOCALAPPDATA%\kenku` with the *Delete the application data* box ticked,
+unticked, and while running as an update.
 
 `real_sinks` starts the actual pipeline with two real destinations, lets it run
 and asserts that the steady state has no glitches, no lost samples and that the

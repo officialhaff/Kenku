@@ -101,6 +101,13 @@ jobs:
       - name: Build the installer
         run: npm run tauri build
 
+      # The uninstaller deletes user data behind a check box, so a broken hook
+      # would only be noticed by the people who ticked it. `makensis` is cached by
+      # now (the bundler unpacked NSIS for the step above), and the check compiles
+      # `src-tauri/nsis/installer-hooks.nsh` on its own and runs it three times.
+      - name: Check the uninstaller hook
+        run: npm run nsis:check
+
       - name: Upload the build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -145,7 +152,9 @@ jobs:
             Settings never live next to the executables, so an update - by the
             installer or by replacing the portable files - keeps everything:
             `%LOCALAPPDATA%\kenku` holds the settings, presets, plugin state and
-            wallpapers, and it is untouched by uninstalling.
+            wallpapers. The uninstaller only removes that folder if
+            **Delete the application data** is ticked (or `/DELETEAPPDATA` is
+            passed to `uninstall.exe`).
 
             Requirements: Windows 10/11 x64 and the WebView2 runtime (preinstalled
             on Windows 11 and on Windows 10 with Edge; the installer fetches it if it
