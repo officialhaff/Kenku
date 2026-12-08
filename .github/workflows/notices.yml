@@ -1,0 +1,68 @@
+name: Refresh third-party notices
+
+# `THIRD-PARTY-LICENSES.md` is generated from `Cargo.lock` (`npm run notices`).
+# Dependabot cannot run that generator itself - `dependabot.yml` has no
+# post-update hook, it only runs `cargo update` - so every dependency bump lands
+# on `main` with a stale notices file. This workflow refreshes it right after the
+# merge (SECURITY-AUDIT.md, S-4), which keeps the file that ships in the installer
+# and the portable zip accurate without pushing into the bot's branch (that would
+# need a write token on PR content).
+#
+# `ci.yml` still fails *human* PRs that forget to run `npm run notices`.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - "scripts/third-party-notices.mjs"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: notices-refresh
+  cancel-in-progress: true
+
+jobs:
+  refresh:
+    name: Regenerate and commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+
+      # The generator asks cargo for the Windows dependency graph and reads the
+      # license files of every crate, so the crates have to be in the registry
+      # cache first.
+      - name: Fetch the dependencies
+        run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Regenerate
+        run: npm run notices
+
+      - name: Commit if it changed
+        shell: bash
+        run: |
+          if git diff --quiet -- THIRD-PARTY-LICENSES.md; then
+            echo "THIRD-PARTY-LICENSES.md is already current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add THIRD-PARTY-LICENSES.md
+          # `[skip ci]`: the file this commit touches is in the path filter of the
+          # licenses workflow, and there is nothing new to verify about it.
+          git commit -m "chore(notices): refresh THIRD-PARTY-LICENSES.md [skip ci]"
+          git push || {
+            echo "::error::could not push the refreshed file - the 'main' branch protection must allow github-actions[bot], or run 'npm run notices' by hand"
+            exit 1
+          }

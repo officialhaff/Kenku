@@ -75,6 +75,9 @@ The full list is in the README; these are the ones that come up in every patch:
 9. **A dependency change regenerates the notices** - `npm run notices`, then commit
    `THIRD-PARTY-LICENSES.md`. `cargo deny check` (the `deny.toml` policy) fails first if the new crate's
    license is not on the allowlist, which is the whole point of the allowlist.
+   Dependabot cannot run the generator (its config has no post-update hook), so a bot PR shows
+   `notices:check` as failed-but-allowed and `.github/workflows/notices.yml` refreshes the file on
+   `main` right after the merge - you do not have to fix it by hand.
 
 ## Adding a built-in effect
 

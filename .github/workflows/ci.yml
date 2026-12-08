@@ -87,5 +87,11 @@ jobs:
       - name: Fetch the dependencies
         run: cargo fetch --locked --manifest-path src-tauri/Cargo.toml
 
+      # Dependabot cannot run this generator - `dependabot.yml` has no post-update
+      # hook, it only runs `cargo update` - so a bot PR is always one generated file
+      # short. The step still runs (the log says exactly what changed), it just does
+      # not fail the PR: `.github/workflows/notices.yml` refreshes the file on `main`
+      # right after the merge. Human PRs keep the hard failure.
       - name: Regenerate and compare
+        continue-on-error: ${{ github.actor == 'dependabot[bot]' }}
         run: npm run notices:check

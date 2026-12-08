@@ -2,6 +2,12 @@
 #
 # Dependabot also updates the commit SHAs the workflows pin: it rewrites the
 # `uses: owner/action@<sha> # vX` lines, so pinning by SHA does not mean freezing.
+#
+# One thing it cannot do: regenerate `THIRD-PARTY-LICENSES.md`, because
+# `dependabot.yml` has no post-update hook (it only runs `cargo update`). A bot PR
+# therefore fails `npm run notices:check`, and `ci.yml` deliberately lets that one
+# step pass for `dependabot[bot]`; `.github/workflows/notices.yml` regenerates the
+# file on `main` right after the merge.
 version: 2
 updates:
   - package-ecosystem: cargo
