@@ -120,12 +120,24 @@ jobs:
       - name: Check that every copy of a helper is the same build
         run: npm run artifacts:check
 
-      # The only integrity check a user has until the binaries are signed.
+      # Both files, or no release. The glob for the installer used to match
+      # nothing without an error, so a run whose bundling silently produced no
+      # `.exe` still published a release - with the portable zip alone.
+      # Everything is pinned to this run's version: `target/` is cached between
+      # runs, so `bundle/nsis/` can still hold the previous release's installer.
       - name: Checksums
         shell: pwsh
         run: |
-          $files = @(Get-ChildItem kenku-portable-*-win64.zip) + @(Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe)
-          if ($files.Count -eq 0) { throw "nothing to checksum" }
+          $version = '${{ steps.version.outputs.version }}'
+          $portable = @(Get-ChildItem "kenku-portable-$version-win64.zip" -ErrorAction SilentlyContinue)
+          $installers = @(Get-ChildItem "src-tauri/target/release/bundle/nsis/*_${version}_x64-setup.exe" -ErrorAction SilentlyContinue)
+          if ($portable.Count -ne 1) {
+            throw "expected kenku-portable-$version-win64.zip, found $($portable.Count) - run 'npm run portable'"
+          }
+          if ($installers.Count -ne 1) {
+            throw "expected one *_$($version)_x64-setup.exe in src-tauri/target/release/bundle/nsis, found $($installers.Count) - 'npm run build' did not bundle this version; check 'bundle.active' and 'bundle.targets' in src-tauri/tauri.conf.json"
+          }
+          $files = $portable + $installers
           $lines = foreach ($file in $files) {
             $hash = (Get-FileHash $file.FullName -Algorithm SHA256).Hash
             "$hash  $($file.Name)"
@@ -133,14 +145,29 @@ jobs:
           $lines | Out-File SHA256SUMS.txt -Encoding ascii
           Get-Content SHA256SUMS.txt
 
+      # `upload-artifact` keeps the directory layout relative to the *least common
+      # ancestor* of the paths below. Mixed with the files in the repository root,
+      # that ancestor is the root itself, so the installer was stored under
+      # `src-tauri/target/release/bundle/nsis/` inside the artifact and the publish
+      # job's `*-setup.exe` glob (workspace root) matched nothing - the release
+      # shipped without the installer while every step stayed green.
+      # Copying them side by side makes the artifact flat.
+      - name: Collect the release files
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          Remove-Item dist -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "kenku-portable-$version-win64.zip" dist\
+          Copy-Item "src-tauri/target/release/bundle/nsis/*_${version}_x64-setup.exe" dist\
+          Copy-Item SHA256SUMS.txt dist\
+          Get-ChildItem dist | Select-Object Name, Length
+
       - name: Upload the build artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: kenku-${{ steps.version.outputs.version }}-win64
-          path: |
-            kenku-portable-${{ steps.version.outputs.version }}-win64.zip
-            src-tauri/target/release/bundle/nsis/*-setup.exe
-            SHA256SUMS.txt
+          path: dist/*
           if-no-files-found: error
           retention-days: 30
 
@@ -169,6 +196,10 @@ jobs:
           # A pre-release suffix (0.2.0-beta.1) marks the release as such.
           prerelease: ${{ contains(needs.build.outputs.version, '-') }}
           generate_release_notes: true
+          # A pattern that matches nothing is a broken release, not something to
+          # skip quietly: the installer was once absent from the release while
+          # every step reported success.
+          fail_on_unmatched_files: true
           files: |
             kenku-portable-${{ needs.build.outputs.version }}-win64.zip
             *-setup.exe

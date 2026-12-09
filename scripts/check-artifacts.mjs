@@ -22,8 +22,8 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, join } from "node:path";
 
 const profile = process.argv[2] ?? "release";
 const known = ["release", "fast", "debug"];
@@ -78,6 +78,43 @@ for (const name of NAMES) {
     `[artifacts] ${name}: SHA-256 differs - ${firstLabel} (${firstHash.slice(0, 12)}…) vs ` +
       different.map(([label, hash]) => `${label} (${hash.slice(0, 12)}…)`).join(", "),
   );
+}
+
+// The installer is the fourth place a helper ends up (inside the NSIS archive),
+// and the only one that cannot be compared byte for byte. Its timestamp is the
+// check: an installer older than the executables `npm run portable` copies was
+// built before the last link, so it does not wrap the current build - and the
+// release would ship an installer and a zip from two different builds.
+const bundleDir = join(root, "src-tauri", "target", profile, "bundle", "nsis");
+const installers = existsSync(bundleDir)
+  ? readdirSync(bundleDir).filter((name) => name.endsWith("-setup.exe"))
+  : [];
+if (installers.length === 0) {
+  console.log(`[artifacts] no installer in ${bundleDir} - nothing to compare (npm run build writes one)`);
+} else {
+  // Newest wins: `bundle/nsis/` keeps the installers of earlier versions
+  // (`target/` is cached between CI runs), and only the latest can wrap this build.
+  const [installer] = installers
+    .map((name) => join(bundleDir, name))
+    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
+  const installerName = basename(installer);
+  const installerTime = statSync(installer).mtimeMs;
+  // `kenku.exe` is not compared: the bundler patches it with bundle type
+  // information, which rewrites the file, so its timestamp says nothing about
+  // when the installer was compiled. The helpers are only ever read.
+  const stale = NAMES.filter((name) => name !== "kenku")
+    .map((name) => [name, join(root, "src-tauri", "target", profile, `${name}${exe}`)])
+    .filter(([, path]) => existsSync(path) && statSync(path).mtimeMs > installerTime)
+    .map(([name]) => `target/${profile}/${name}${exe}`);
+  if (stale.length) {
+    mismatches += 1;
+    console.error(
+      `[artifacts] ${installerName} is older than ${stale.join(", ")} - the installer does not ` +
+        "wrap the executables the portable zip is made of",
+    );
+  } else {
+    console.log(`[artifacts] ${installerName} is newer than the executables it wraps`);
+  }
 }
 
 if (mismatches > 0) {

@@ -706,10 +706,19 @@ The workflow:
    zip would be built from *different* helper binaries - one is staged for the
    bundler, the other is copied out of `target/release`, and only the pipeline
    above keeps them byte-identical (`SECURITY-AUDIT.md`, S-18),
-6. writes `SHA256SUMS.txt` for the zip and the installer (the only integrity
-   check until the binaries are Authenticode-signed, S-3),
-7. uploads the zip, the installer and the checksums as workflow artifacts and
-   attaches all three to the release, with generated release notes.
+6. writes `SHA256SUMS.txt` for the zip and the installer of *this* version (both
+   globs are pinned to the tag, so the installer of an earlier release that the
+   cached `target/` still holds cannot slip in) - the only integrity check until
+   the binaries are Authenticode-signed, S-3,
+7. copies the three files into `dist/` and uploads them as one workflow artifact,
+   then attaches exactly those three to the release with
+   `fail_on_unmatched_files: true`. The flattening is not cosmetic:
+   `upload-artifact` keeps a path's directory layout relative to the least common
+   ancestor of everything it uploads, so an installer listed as
+   `src-tauri/target/release/bundle/nsis/*-setup.exe` arrives inside the artifact
+   under that full path, and the publish job's `*-setup.exe` (workspace root)
+   matches nothing - `softprops/action-gh-release` skips an unmatched pattern
+   silently, and the release would ship without the installer.
 
 Building and publishing are separate jobs: only the publish job gets
 `contents: write`, and every action is pinned by commit SHA (`SECURITY-AUDIT.md`,

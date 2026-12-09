@@ -38,7 +38,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
@@ -117,13 +117,61 @@ if (noInstaller) {
 // nothing can be relinked behind the staged files.
 tauri("bundle");
 
+// --- 4b. The bundle step has to have produced an installer ------------------
+// `tauri bundle` exits 0 while bundling nothing when `bundle.active` is false or
+// `bundle.targets` lost "nsis" (a config merge, a platform-specific
+// `tauri.windows.conf.json`, a stray `--config`), and the release then publishes
+// the portable zip alone - the workflow's checksum step used to accept that.
+//
+// The name is checked against the version too: `target/` is cached between CI
+// runs, so `bundle/nsis/` can still hold the installer of the previous release,
+// and a glob on `*-setup.exe` would pick it up.
+const version = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+const bundleDir = join(source, "bundle", "nsis");
+const installers = existsSync(bundleDir)
+  ? readdirSync(bundleDir).filter((name) => name.endsWith("-setup.exe"))
+  : [];
+const installerName = installers.find((name) => name.includes(`_${version}_`));
+if (!installerName) {
+  console.error(
+    `[build] no ${version} installer in ${bundleDir} (found: ${installers.join(", ") || "nothing"}).\n` +
+      "[build] Check `bundle.active` (must be true) and `bundle.targets` (must contain \"nsis\")\n" +
+      "[build] in src-tauri/tauri.conf.json, that no `--config` override removed them, and that\n" +
+      "[build] `node scripts/set-version.mjs <version>` ran before the build.",
+  );
+  process.exit(1);
+}
+const installer = join(bundleDir, installerName);
+const installerSize = statSync(installer).size;
+if (installerSize < 4 * 1024 * 1024) {
+  console.error(`[build] ${installer} is only ${installerSize} bytes - that is not a real installer`);
+  process.exit(1);
+}
+
 // --- 5. The installer must wrap the staged bytes ---------------------------
 // Cheap insurance against the order above being changed again: if the bundle step
 // ever recompiles, `target/release` (and therefore `npm run portable`) holds a
 // different build than the one inside the installer - the exact divergence
 // `npm run artifacts:check` exists for, only later and with a worse error.
+// The timestamp is the other half of the same claim: an installer older than the
+// executables it is supposed to wrap was built from an earlier link. Only the
+// helpers are compared: `tauri bundle` patches `kenku.exe` with bundle type
+// information, which rewrites the file, so its timestamp says nothing about when
+// the installer was compiled.
 const triple = targetTriple();
 const digest = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+const installerTime = statSync(installer).mtimeMs;
+for (const name of HELPERS) {
+  const built = join(source, `${name}${exe}`);
+  if (statSync(built).mtimeMs > installerTime) {
+    console.error(
+      `[build] ${installerName} is older than ${built}.\n` +
+        "[build] The installer does not wrap the executables `npm run portable` would copy.\n" +
+        "[build] Run `npm run build` again (it compiles, stages, then bundles in that order).",
+    );
+    process.exit(1);
+  }
+}
 for (const name of HELPERS) {
   const staged = join(root, "src-tauri", "binaries", `${name}-${triple}${exe}`);
   const built = join(source, `${name}${exe}`);
@@ -138,4 +186,8 @@ for (const name of HELPERS) {
   }
 }
 
+console.log(
+  `[build] ${installerName} (${(installerSize / (1024 * 1024)).toFixed(2)} MB, ` +
+    `sha256 ${digest(installer).slice(0, 12)}…)`,
+);
 console.log("[build] the installer, target/release and src-tauri/binaries agree");
