@@ -85,7 +85,7 @@ symphonia = { version = "0.6", features = [
 toml = "0.8"
 anyhow = "1"
 thiserror = "2"
-directories = "5"
+directories = "6"
 
 # --- Out-of-process VST host (shared memory + native plugin window) ---
 shared_memory = "0.12"
