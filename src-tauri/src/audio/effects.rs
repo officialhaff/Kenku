@@ -30,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use biquad::{Biquad, Coefficients, DirectForm2Transposed, ToHertz, Type, Q_BUTTERWORTH_F32};
 use freeverb::Freeverb;
 
+use crate::audio::gain::Ramp;
+
 // --- Catalog ---------------------------------------------------------------
 
 /// One knob of an effect: everything the UI needs to draw a slider for it.
@@ -53,6 +55,7 @@ pub struct ParamSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectKind {
+    Gain,
     PitchShift,
     NoiseReduction,
     NoiseReductionDfn,
@@ -66,6 +69,10 @@ pub enum EffectKind {
 
 /// Every effect the picker offers, in the order the UI shows them.
 pub const ALL_KINDS: &[EffectKind] = &[
+    // First: the plain level control is what a quiet microphone needs before
+    // anything else, and it is the only effect whose defaults already do
+    // something audible on its own.
+    EffectKind::Gain,
     EffectKind::PitchShift,
     EffectKind::NoiseReduction,
     EffectKind::NoiseReductionDfn,
@@ -76,6 +83,19 @@ pub const ALL_KINDS: &[EffectKind] = &[
     EffectKind::Echo,
     EffectKind::Reverb,
 ];
+
+const GAIN_PARAMS: &[ParamSpec] = &[ParamSpec {
+    id: "gain",
+    label: "Gain",
+    min: -24.0,
+    max: 24.0,
+    step: 0.5,
+    // The reason the effect exists: a microphone that is too quiet. +6 dB is the
+    // "twice as loud" a user reaches for first, and it is still safe for a voice
+    // that peaks around -12 dBFS.
+    default: 6.0,
+    unit: "dB",
+}];
 
 const PITCH_PARAMS: &[ParamSpec] = &[ParamSpec {
     id: "semitones",
@@ -279,6 +299,7 @@ impl EffectKind {
     /// Stable identifier: the same string the presets and the UI use.
     pub fn id(self) -> &'static str {
         match self {
+            Self::Gain => "gain",
             Self::PitchShift => "pitch_shift",
             Self::NoiseReduction => "noise_reduction",
             Self::NoiseReductionDfn => "noise_reduction_dfn",
@@ -298,6 +319,7 @@ impl EffectKind {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Gain => "Gain",
             Self::PitchShift => "Pitch shift",
             Self::NoiseReduction => "Noise reduction",
             Self::NoiseReductionDfn => "Noise reduction · DFN",
@@ -313,6 +335,7 @@ impl EffectKind {
     /// One line the picker shows under the name of the effect.
     pub fn description(self) -> &'static str {
         match self {
+            Self::Gain => "Make the microphone louder or quieter",
             Self::PitchShift => "Shift the voice up or down by semitones",
             Self::NoiseReduction => "Neural noise suppression (RNNoise)",
             Self::NoiseReductionDfn => {
@@ -329,6 +352,7 @@ impl EffectKind {
 
     pub fn params(self) -> &'static [ParamSpec] {
         match self {
+            Self::Gain => GAIN_PARAMS,
             Self::PitchShift => PITCH_PARAMS,
             Self::NoiseReduction => DENOISE_PARAMS,
             Self::NoiseReductionDfn => DFN_PARAMS,
@@ -383,6 +407,7 @@ impl EffectKind {
     pub fn create(self, sample_rate: u32, channels: usize) -> Box<dyn DspEffect> {
         let channels = channels.max(1);
         match self {
+            Self::Gain => Box::new(Gain::new(sample_rate)),
             Self::PitchShift => Box::new(PitchShift {
                 shifters: (0..channels).map(|_| PitchShifter::new()).collect(),
                 semitones: self.defaults()[0],
@@ -425,6 +450,84 @@ pub trait DspEffect: Send {
 
     /// Current values, indexed like [`EffectKind::params`].
     fn params(&self) -> Vec<f32>;
+}
+
+// --- Gain ------------------------------------------------------------------
+
+/// [`EffectKind::Gain`]: the plain level control the rest of the rack leaves out -
+/// for a microphone that is too quiet, or a line-in that is too hot.
+///
+/// One factor for **all** channels, so the stereo image cannot drift, and a ramp
+/// between the old and the new value so dragging the slider does not click - the
+/// ramp itself is the one the panel's microphone trim uses
+/// ([`crate::audio::gain::Ramp`], so the two windows sound alike). It multiplies, it
+/// does not limit: a large boost into a loud voice still wants
+/// [`EffectKind::Limiter`] after it, which the picker's description says in one line.
+pub struct Gain {
+    sample_rate: f32,
+    /// What the UI set, in dB. Kept separately so `params()` reports the number it
+    /// was given instead of a `log10` of the factor.
+    target_db: f32,
+    /// The factor the block is multiplied by, and where it is heading.
+    factor: Ramp,
+}
+
+impl Gain {
+    fn new(sample_rate: u32) -> Self {
+        let target_db = EffectKind::Gain.defaults()[0];
+        Self {
+            sample_rate: (sample_rate as f32).max(1.0),
+            target_db,
+            factor: Ramp::from_db(target_db),
+        }
+    }
+}
+
+impl DspEffect for Gain {
+    fn process(&mut self, channels: &mut [Vec<f32>], frames: usize) {
+        if frames == 0 || channels.is_empty() {
+            return;
+        }
+        // A knob nobody is touching - by far the common case - is one multiply per
+        // block, and at exactly 0 dB not even that: the samples stay bit-exact.
+        if self.factor.settled() {
+            self.factor.settle();
+            let gain = self.factor.current();
+            if gain == 1.0 {
+                return;
+            }
+            for buf in channels.iter_mut() {
+                for sample in &mut buf[..frames] {
+                    *sample *= gain;
+                }
+            }
+            return;
+        }
+
+        for frame in 0..frames {
+            let gain = self.factor.advance();
+            for buf in channels.iter_mut() {
+                buf[frame] *= gain;
+            }
+        }
+    }
+
+    /// Nothing to forget: a gain has no tail, so a reset simply jumps to the value
+    /// the slot is set to.
+    fn reset(&mut self) {
+        self.factor.settle();
+    }
+
+    fn set_param(&mut self, index: usize, value: f32) {
+        if index == 0 {
+            self.target_db = value;
+            self.factor.set_db(value, self.sample_rate);
+        }
+    }
+
+    fn params(&self) -> Vec<f32> {
+        vec![self.target_db]
+    }
 }
 
 // --- Pitch shift -----------------------------------------------------------
@@ -1516,6 +1619,9 @@ mod tests {
         for (index, value) in params {
             effect.set_param(*index, *value);
         }
+        // What the worker does when it installs a slot: a fresh instance starts at
+        // the values it was given, not at its defaults (`DspChain::install`).
+        effect.reset();
         let mut out = buf;
         for chunk in out.chunks_mut(block) {
             let frames = chunk.len();
@@ -1556,6 +1662,94 @@ mod tests {
             }
         }
         assert_eq!(EffectKind::parse("nope"), None);
+    }
+
+    /// The point of the effect: the number on the slider is the level change that
+    /// comes out, +6 dB being the "twice as loud" people ask for.
+    #[test]
+    fn gain_in_db_scales_the_signal() {
+        let buf = sine(440.0, 4_096);
+        let base = rms(&buf);
+
+        let louder = run_mono(EffectKind::Gain, buf.clone(), &[(0, 6.0)], 512);
+        let ratio = rms(&louder) / base;
+        assert!((ratio - 1.9953).abs() < 0.01, "+6 dB gave a factor of {ratio}");
+
+        let quieter = run_mono(EffectKind::Gain, buf.clone(), &[(0, -6.0)], 512);
+        let ratio = rms(&quieter) / base;
+        assert!((ratio - 0.5012).abs() < 0.01, "-6 dB gave a factor of {ratio}");
+    }
+
+    /// A slot somebody added "just to look" must not colour the voice: 0 dB is a
+    /// true bypass, not a multiply by 0.9999.
+    #[test]
+    fn unity_gain_is_bit_exact() {
+        let buf = sine(440.0, 4_096);
+        let out = run_mono(EffectKind::Gain, buf.clone(), &[(0, 0.0)], 1);
+        assert_eq!(out, buf, "0 dB must leave every sample alone");
+    }
+
+    /// A fresh slot is audible right away: +6 dB, like the other effects whose
+    /// defaults do something on their own.
+    #[test]
+    fn a_fresh_gain_slot_lifts_the_voice() {
+        assert_eq!(EffectKind::Gain.defaults()[0], 6.0);
+        let buf = sine(220.0, 2_048);
+        // No parameter set at all - the instance is built with its defaults.
+        let mut effect = EffectKind::Gain.create(SR, 1);
+        let mut channels = vec![buf.clone()];
+        effect.process(&mut channels, buf.len());
+        let ratio = rms(&channels[0]) / rms(&buf);
+        assert!((ratio - 1.9953).abs() < 0.01, "the default gave {ratio}");
+    }
+
+    /// One factor for both channels, whatever their levels are: a per-channel gain
+    /// would move the stereo image.
+    #[test]
+    fn gain_scales_every_channel_alike() {
+        let frames = 2_048;
+        let left = sine(300.0, frames);
+        let right: Vec<f32> = sine(300.0, frames).iter().map(|s| s * 0.4).collect();
+
+        let mut effect = EffectKind::Gain.create(SR, 2);
+        effect.set_param(0, 6.0);
+        effect.reset();
+        let mut channels = vec![left.clone(), right.clone()];
+        effect.process(&mut channels, frames);
+
+        let left_ratio = rms(&channels[0]) / rms(&left);
+        let right_ratio = rms(&channels[1]) / rms(&right);
+        assert!((left_ratio - 1.9953).abs() < 0.01, "left: {left_ratio}");
+        assert!((right_ratio - left_ratio).abs() < 1e-3, "left {left_ratio}, right {right_ratio}");
+    }
+
+    /// Dragging the slider must not click: a jump from 0 dB to +24 dB arrives over
+    /// a few tens of milliseconds, so no single sample steps by the whole jump.
+    #[test]
+    fn a_gain_jump_is_smoothed() {
+        let mut effect = EffectKind::Gain.create(SR, 1);
+        effect.set_param(0, 0.0);
+        effect.reset();
+
+        effect.set_param(0, 24.0); // 15.85x
+        // DC at 0.1, so any step in the factor shows up as a step in the output.
+        let frames = 4_800; // 100 ms
+        let mut channels = vec![vec![0.1f32; frames]];
+        effect.process(&mut channels, frames);
+        let out = &channels[0];
+
+        let biggest = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(
+            biggest < 0.05,
+            "the jump landed in one sample (step {biggest}), not as a ramp"
+        );
+        assert!(out[0] < 0.1 * 1.5, "the first block started at the new level");
+        assert!(
+            *out.last().unwrap() > 0.1 * 15.0,
+            "the ramp did not arrive: {} vs {}",
+            out.last().unwrap(),
+            0.1 * 15.85
+        );
     }
 
     #[test]

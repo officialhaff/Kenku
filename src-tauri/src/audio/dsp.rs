@@ -312,6 +312,11 @@ impl DspChain {
             let value = params.get(index).copied().unwrap_or(spec.default);
             effect.set_param(index, clamp_param(spec, value));
         }
+        // `create` starts an effect at its *defaults*; a reset then makes it start
+        // from the values the slot actually holds, which is what keeps an effect
+        // that ramps its parameters (`Gain`) from gliding there for the first
+        // hundred milliseconds of a session.
+        effect.reset();
         if slot < self.slots.len() {
             self.slots[slot] = Some(effect);
         }
@@ -521,6 +526,39 @@ mod tests {
         );
     }
 
+    /// The recipe for "my microphone is too quiet": a gain slot, and a limiter
+    /// behind it so a boost into a loud voice cannot clip the cable.
+    #[test]
+    fn a_gain_slot_lifts_the_block_and_a_limiter_catches_it() {
+        let frames = 9_600;
+        let input: Vec<f32> = sine(100.0, frames);
+        let run = |state: &DspState| {
+            let mut chain = DspChain::from_state(state, SR, 1, 4_096);
+            let mut io = input.clone();
+            for chunk in io.chunks_mut(512) {
+                let n = chunk.len();
+                chain.process(chunk, n);
+            }
+            peak(&io)
+        };
+
+        let mut state = DspState::new();
+        state.enabled = true;
+        state.load(0, EffectKind::Gain).unwrap();
+        state.set_param(0, 0, 12.0).unwrap();
+        let ratio = run(&state) / peak(&input);
+        assert!((ratio - 3.981).abs() < 0.01, "+12 dB gave a factor of {ratio}");
+
+        state.load(1, EffectKind::Limiter).unwrap();
+        state.set_param(1, 0, -1.0).unwrap();
+        let ceiling = 10f32.powf(-1.0 / 20.0);
+        let clipped = run(&state);
+        assert!(
+            clipped <= ceiling + 1e-3,
+            "the limiter let {clipped} through a {ceiling} ceiling"
+        );
+    }
+
     #[test]
     fn commands_reach_the_running_chain() {
         let mut state = DspState::new();
@@ -570,6 +608,37 @@ mod tests {
         assert_eq!(status.slots.len(), MAX_DSP_SLOTS);
         assert!(status.slots[0].is_none());
         assert_eq!(status.slots[1].as_ref().unwrap().kind, "echo");
+    }
+
+    /// What the window actually receives for the new effect: the name, the one
+    /// knob (in dB, no unit-less number) and no sample-rate restriction.
+    #[test]
+    fn the_catalog_offers_gain_with_one_db_knob() {
+        let status = DspState::new().status(SR);
+        let gain = status
+            .catalog
+            .iter()
+            .find(|info| info.id == "gain")
+            .expect("the catalog must offer Gain");
+        assert_eq!(gain.label, "Gain");
+        assert!(!gain.description.is_empty());
+        assert_eq!(gain.sample_rate, None, "Gain works at any rate");
+        assert_eq!(gain.params.len(), 1);
+        assert_eq!(gain.params[0].unit, "dB");
+        assert_eq!(gain.params[0].default, 6.0);
+        assert_eq!(EffectKind::Gain.latency_samples(SR), 0, "a multiply is delay free");
+    }
+
+    /// The payload the window deserializes: the catalog has to survive `serde_json`
+    /// with the new effect in it (a `ParamSpec` that cannot serialize would leave
+    /// the whole rack empty).
+    #[test]
+    fn the_status_payload_serializes_with_the_new_effect() {
+        let status = DspState::new().status(SR);
+        let json = serde_json::to_string(&status).expect("the status must serialize");
+        assert!(json.contains("\"gain\""), "no gain in {json}");
+        assert!(json.contains("\"dB\""));
+        assert!(json.contains("\"catalog\""));
     }
 
     #[test]

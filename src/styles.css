@@ -31,6 +31,15 @@
   /* Signals */
   --danger: #f2555a;
   --danger-soft: rgba(242, 85, 90, 0.14);
+  /* A destructive control: `--danger` is its fill, these two are its shades (a solid
+     button darkens on hover and press), `--danger-film` is the translucent fill the
+     title bar's close button uses, and `--danger-contrast` is the text/glyph on them.
+     True Dark has no red: the fill is white, the shades are greys and the glyph is
+     black, which is how that theme stays two-colour (see `.btn-danger`). */
+  --danger-hover: #e2444a;
+  --danger-press: #c9353b;
+  --danger-film: var(--danger);
+  --danger-contrast: #ffffff;
 
   /* Shape */
   --radius-lg: 14px;
@@ -248,6 +257,14 @@
   /* Signals are white as well: a red "remove" would be a third colour. */
   --danger: #ffffff;
   --danger-soft: rgba(255, 255, 255, 0.14);
+  /* The shades of a solid danger button are greys - its fill is white - and the
+     close button must not become a white square: it hovers with the theme's only
+     "lighter", the same film the sound tiles use. The glyph on the white fill is
+     black, which is what `--accent-contrast` does for the accent buttons. */
+  --danger-hover: rgba(255, 255, 255, 0.85);
+  --danger-press: rgba(255, 255, 255, 0.72);
+  --danger-film: rgba(255, 255, 255, 0.18);
+  --danger-contrast: #000000;
   --warn: #ffffff;
   --good: #ffffff;
   --good-mid: rgba(255, 255, 255, 0.8);
@@ -277,6 +294,15 @@
    the only "lighter" this theme has. */
 :root[data-theme="true-dark"] .sound-tile:hover {
   box-shadow: inset 0 0 0 999px rgba(255, 255, 255, 0.1);
+}
+
+/* The title bar's buttons follow the same rule: `--surface-3` is black here, so
+   their ordinary hover was invisible and the close button (whose fill is
+   `--danger`, white in this theme) turned into a plain white square. Every button
+   now lifts with a film, and the close button - the one that is red elsewhere -
+   takes the slightly stronger `--danger-film` instead. */
+:root[data-theme="true-dark"] .win-btn:not(.is-close):hover {
+  background: rgba(255, 255, 255, 0.1);
 }
 
 /* Compact density: shorter bar, tighter cards and tiles. Set by `settings.js`. */
@@ -557,8 +583,10 @@ html.is-window-hidden body {
 }
 
 .win-btn.is-close:hover {
-  background: var(--danger);
-  color: #ffffff;
+  /* The film (not `--danger` directly): True Dark paints it as a translucent white
+     film instead of a solid block - see `--danger-film`. */
+  background: var(--danger-film);
+  color: var(--danger-contrast);
 }
 
 /* Maximized: the two overlapping frames mean "restore". */
@@ -1158,6 +1186,29 @@ input[type="range"]::-moz-range-thumb {
   line-height: 1;
 }
 
+/* The danger button - the Appearance pane's "delete the look", and its confirmation.
+   In True Dark `--danger` *is* white, so the pair of tokens (fill + glyph) is what
+   keeps that theme black and white instead of turning the button into a white
+   square with an invisible label. */
+.btn-danger {
+  background: var(--danger);
+  border-color: transparent;
+  color: var(--danger-contrast);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 6px 16px var(--danger-soft);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger-hover);
+  border-color: transparent;
+  color: var(--danger-contrast);
+}
+
+.btn-danger:active:not(:disabled) {
+  background: var(--danger-press);
+  border-color: transparent;
+  color: var(--danger-contrast);
+}
+
 /* --- Status -------------------------------------------------------------- */
 
 .status {
@@ -1714,6 +1765,14 @@ body.slot-dragging * {
   display: none;
 }
 
+/* A warning laid *over* another dialog (the appearance reset over the settings
+   popup): same overlay, one layer up, and dimmer so the popup behind it still reads
+   as "underneath". */
+.modal-overlay.confirm-overlay {
+  z-index: 120;
+  background: rgba(12, 13, 16, 0.5);
+}
+
 .modal {
   width: 100%;
   max-width: 620px;
@@ -2045,6 +2104,14 @@ body.slot-dragging * {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* The erase row closes the Appearance pane: the line above it says the list ends
+   here, the red button says what it does. */
+.setting-row.is-danger {
+  margin-top: 2px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
 }
 
 .setting-head {
@@ -2443,6 +2510,39 @@ body.slot-dragging * {
 /* The filter box sits between the load row and the grid. */
 #search {
   margin-top: 8px;
+}
+
+/* --- File drag & drop (sound panel) ---------------------------------------
+   A file dragged from Explorer gets a frame around the whole window and a label
+   naming the action (see `paintDrag` in `src/soundboard.js`). `pointer-events:
+   none` matters: the dashed frame is a *label*, and the OS drop target has to
+   stay underneath it. */
+.drop-zone {
+  position: fixed;
+  inset: 10px;
+  z-index: 60;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent-line);
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+body.is-file-drag .drop-zone {
+  display: flex;
+}
+
+.drop-zone-label {
+  padding: 9px 18px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: var(--shadow-2);
 }
 
 /* --- Mini-player (title bar) ---------------------------------------------- */

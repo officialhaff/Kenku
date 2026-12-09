@@ -49,6 +49,15 @@ impl StoredSound {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Virtual output the sounds are written to.
+    ///
+    /// `None` means the panel has never been told: it is seeded **once** from the
+    /// DSP window's `routing.json` and belongs to the panel from then on, so the
+    /// two windows can be pointed at different cables without one hiding the
+    /// other's choice. `Some("")` means "automatic" - the panel picks a virtual
+    /// cable itself (`Soundboard::open`), which is why a fresh install makes
+    /// sound even when the DSP window has never been configured.
+    pub cable: Option<String>,
     /// Monitor device the panel plays sounds to (empty = do not monitor).
     pub monitor: String,
     /// Level of the sounds on the cable - what the other application hears.
@@ -58,6 +67,10 @@ pub struct Settings {
     /// Passthrough microphone (empty = system default) and its level.
     pub mic: String,
     pub mic_gain: f32,
+    /// Microphone trim in dB: the "Mic gain" slider, the answer to a microphone that
+    /// is too quiet (`-24..=+24`; the same range the DSP chain's `Gain` effect
+    /// offers). Separate from `mic_gain`, which is the mix level.
+    pub mic_boost: f32,
     /// Which of that microphone's channels feed the cable: `stereo` (the raw
     /// mapping), `left`, `right` or `mix`. Stored as text so an unknown value from
     /// an older or hand-edited file cannot fail the parse - `InputChannelMode::parse`
@@ -75,6 +88,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            cable: None,
             monitor: String::new(),
             // A sound panel that comes in at unity is a good way to blow the
             // cable's headroom out on the first meme; -6 dB is a sane start.
@@ -85,6 +99,9 @@ impl Default for Settings {
             monitor_gain: 0.5,
             mic: String::new(),
             mic_gain: 1.0,
+            // 0 dB: a file written by an older build, and a fresh install, keep the
+            // voice exactly as it was - the trim is opt-in.
+            mic_boost: 0.0,
             mic_channels: "stereo".to_string(),
             passthrough: false,
             folder: String::new(),
@@ -142,17 +159,22 @@ mod tests {
         assert_eq!(parsed.master, 0.8);
         assert_eq!(parsed.monitor_gain, Settings::default().monitor_gain);
         assert_eq!(parsed.mic_channels, "stereo", "a new field defaults to stereo");
+        assert_eq!(parsed.mic_boost, 0.0, "no trim saved means an untouched voice");
         assert!(!parsed.passthrough);
+        // No cable saved yet: the panel may still take the DSP window's one.
+        assert_eq!(parsed.cable, None);
     }
 
     #[test]
     fn round_trips_through_json() {
         let settings = Settings {
+            cable: Some("CABLE Input (VB-Audio Virtual Cable)".to_string()),
             monitor: "Динамики".to_string(),
             master: 1.5,
             monitor_gain: 0.25,
             mic: "Микрофон".to_string(),
             mic_gain: 0.75,
+            mic_boost: 12.0,
             mic_channels: "left".to_string(),
             passthrough: true,
             folder: r"C:\sounds".to_string(),
@@ -169,7 +191,13 @@ mod tests {
         assert_eq!(back.master, 1.5);
         assert_eq!(back.monitor_gain, 0.25);
         assert_eq!(back.monitor, "Динамики");
+        assert_eq!(
+            back.cable.as_deref(),
+            Some("CABLE Input (VB-Audio Virtual Cable)"),
+            "the panel's own cable survives a restart"
+        );
         assert_eq!(back.mic_channels, "left");
+        assert_eq!(back.mic_boost, 12.0, "the mic trim survives a restart");
         assert!(back.passthrough);
         assert_eq!(back.sounds.len(), 2, "the library is part of the settings");
         assert_eq!(back.sounds[0].path(), r"C:\sounds\airhorn.mp3");

@@ -108,6 +108,8 @@ function relocalize() {
     gear.title = t("settings.title");
     gear.setAttribute("aria-label", t("settings.title"));
   }
+  // The warning may be open while the language changes under it.
+  paintConfirm();
   if (!ui) return;
   ui.title.textContent = t("settings.title");
   ui.close.textContent = t("common.close");
@@ -309,6 +311,13 @@ function buildModal() {
     "keydown",
     (event) => {
       if (event.key !== "Escape" || overlay.classList.contains("hidden")) return;
+      // The reset warning is the front-most dialog: Escape cancels it, not the
+      // whole popup (and not a hotkey capture on the pane below).
+      if (resetConfirmOpen()) {
+        event.stopPropagation();
+        closeResetConfirm();
+        return;
+      }
       // A capture field handles its own Escape (cancel the capture, keep the popup).
       if (event.target.closest && event.target.closest(".hotkey-field")) return;
       event.stopPropagation();
@@ -328,6 +337,8 @@ function openModal() {
 }
 
 function closeModal() {
+  // The warning sits on top of the popup: closing the popup closes it too.
+  closeResetConfirm();
   if (ui) ui.overlay.classList.add("hidden");
 }
 
@@ -513,7 +524,123 @@ function renderAppearance(pane) {
         path: snapshot?.app?.path ?? "settings.json",
       }),
     ),
+    // The erase row closes the list: everything above it can be undone by picking
+    // another theme, this one cannot.
+    resetRow(),
   );
+}
+
+/// The last row of the Appearance pane: the only control in the popup that throws
+/// work away. It is drawn as a danger button (`--danger`, which is white in True
+/// Dark) and it asks before it acts.
+function resetRow() {
+  const row = settingRow(t("settings.appearanceReset"), t("settings.appearanceResetHint"));
+  row.element.classList.add("is-danger");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn btn-danger";
+  button.textContent = t("settings.appearanceResetButton");
+  button.addEventListener("click", openResetConfirm);
+  row.body.append(button);
+  return row.element;
+}
+
+// --- The reset warning -------------------------------------------------------
+//
+// A second overlay, laid over the settings popup: the action deletes everything on
+// the pane, so a single click is not enough. Built on first use; its labels are
+// repainted on every open, because the language may have changed since.
+
+let confirmUi = null;
+
+function buildConfirm() {
+  const overlay = document.createElement("div");
+  overlay.className = "modal-overlay confirm-overlay hidden";
+
+  const modal = document.createElement("div");
+  modal.className = "modal is-narrow";
+
+  const header = document.createElement("div");
+  header.className = "modal-header";
+  const title = document.createElement("span");
+  title.className = "modal-title";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "btn btn-ghost";
+  header.append(title, close);
+
+  // What is asked, what exactly goes, and the part that makes it a warning.
+  const ask = document.createElement("p");
+  ask.className = "setting-hint";
+  const scope = document.createElement("p");
+  scope.className = "setting-hint";
+  const irreversible = document.createElement("p");
+  irreversible.className = "field-hint warn";
+
+  const actions = document.createElement("div");
+  actions.className = "modal-actions";
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "btn btn-ghost";
+  const confirm = document.createElement("button");
+  confirm.type = "button";
+  confirm.className = "btn btn-danger";
+  actions.append(cancel, confirm);
+
+  modal.append(header, ask, scope, irreversible, actions);
+  overlay.append(modal);
+  overlay.addEventListener("click", (event) => {
+    // The dim background cancels, like every other dialog in the project.
+    if (event.target === overlay) closeResetConfirm();
+  });
+  close.addEventListener("click", closeResetConfirm);
+  cancel.addEventListener("click", closeResetConfirm);
+  confirm.addEventListener("click", resetAppearance);
+  document.body.append(overlay);
+
+  return { overlay, title, close, ask, scope, irreversible, cancel, confirm };
+}
+
+/// Repaints the dialog's text from the current language. Safe before it exists.
+function paintConfirm() {
+  if (!confirmUi) return;
+  confirmUi.title.textContent = t("settings.appearanceReset");
+  confirmUi.close.textContent = t("common.close");
+  confirmUi.ask.textContent = t("settings.appearanceResetAsk");
+  confirmUi.scope.textContent = t("settings.appearanceResetHint");
+  confirmUi.irreversible.textContent = t("settings.appearanceResetIrreversible");
+  confirmUi.cancel.textContent = t("common.cancel");
+  confirmUi.confirm.textContent = t("settings.appearanceResetConfirm");
+}
+
+function openResetConfirm() {
+  if (!confirmUi) confirmUi = buildConfirm();
+  paintConfirm();
+  confirmUi.overlay.classList.remove("hidden");
+  confirmUi.cancel.focus();
+}
+
+function closeResetConfirm() {
+  if (confirmUi) confirmUi.overlay.classList.add("hidden");
+}
+
+function resetConfirmOpen() {
+  return Boolean(confirmUi) && !confirmUi.overlay.classList.contains("hidden");
+}
+
+/// Deletes the look: the backend resets the appearance part of `settings.json`,
+/// removes the saved looks and the wallpaper file, and announces the change - which
+/// is what repaints both windows in the default theme.
+async function resetAppearance() {
+  closeResetConfirm();
+  try {
+    snapshot = await invoke("reset_app_appearance");
+    applyAppearance(snapshot.appearance);
+    renderNav();
+    renderPane();
+  } catch (err) {
+    showError(t("settings.appearanceResetFailed", { error: err }));
+  }
 }
 
 /// Saved looks: pick one to switch to it, name one to keep the current one.

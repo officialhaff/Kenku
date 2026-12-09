@@ -96,6 +96,8 @@ export function initTitlebar() {
     const button = event.target.closest("[data-win]");
     if (!button) return;
     const action = button.dataset.win;
+    // Minimize is Windows' own minimize (taskbar + Alt+Tab); close fades the window
+    // into the tray, where the app keeps running. The two are deliberately different.
     if (action === "minimize") invoke("window_minimize").catch(logError);
     else if (action === "close") invoke("window_close").catch(logError);
     else if (action === "maximize") toggleMaximized();

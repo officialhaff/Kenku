@@ -20,7 +20,9 @@ export default {
   "app.backToDspTitle": "Bring the DSP window back",
 
   "win.group": "Window",
-  "win.minimize": "Minimize to tray",
+  // The two buttons really differ: minimize is Windows' own minimize (the window
+  // waits in the taskbar), close hides the app in the tray.
+  "win.minimize": "Minimize to the taskbar",
   "win.maximize": "Maximize",
   "win.restore": "Restore",
   "win.close": "Close to tray",
@@ -38,6 +40,7 @@ export default {
   "common.start": "Start",
   "common.stop": "Stop",
   "common.close": "Close",
+  "common.cancel": "Cancel",
   "common.save": "Save",
   "common.delete": "Delete",
   "common.clear": "Clear",
@@ -124,6 +127,8 @@ export default {
   "dsp.removeFailed": "Remove effect failed: {error}",
   "dsp.moveFailed": "Move failed: {error}",
   // --- The effects themselves (the picker tiles) ---------------------------
+  "dsp.effect.gain.label": "Gain",
+  "dsp.effect.gain.description": "Make the microphone louder or quieter",
   "dsp.effect.pitch_shift.label": "Pitch shift",
   "dsp.effect.pitch_shift.description": "Shift the voice up or down by semitones",
   "dsp.effect.noise_reduction.label": "Noise reduction",
@@ -145,6 +150,7 @@ export default {
   "dsp.effect.reverb.description": "Room reverb",
 
   // --- The knobs of those effects ------------------------------------------
+  "dsp.param.gain.gain": "Gain",
   "dsp.param.pitch_shift.semitones": "Pitch",
   "dsp.param.noise_reduction.amount": "Reduction",
   "dsp.param.noise_reduction_dfn.amount": "Reduction",
@@ -167,6 +173,8 @@ export default {
   "dsp.param.reverb.mix": "Mix",
   // --- Monitoring ("hear myself") ------------------------------------------
   "monitor.device": "Monitor · headphones / speakers",
+  "monitor.defaultDeviceHint":
+    "This is your default playback device - a Discord screen share records it, so the others would hear this too. Pick another device, or keep the monitor off while sharing.",
   "monitor.hearMyself": "Hear myself",
   "monitor.volume": "Monitor volume · only you hear this",
   "monitor.volumeAria": "Monitor volume",
@@ -191,6 +199,9 @@ export default {
   "mic.passthrough": "Mic through the panel",
   "mic.passthroughTitle": "Capture the microphone here and mix it into the cable",
   "mic.level": "Mic level",
+  "mic.boost": "Mic gain · dB",
+  "mic.boostHint":
+    "Boosts the voice itself, up to +24 dB, for a microphone that is simply too quiet. The level above is the mix fader; this is the trim, and it ramps like the DSP Gain effect so it cannot click.",
   "mic.stateLive": "live",
   "mic.info": "{rate} kHz · {channels} ch · xruns {xruns}, slips {slips}",
   "mic.hint":
@@ -301,11 +312,13 @@ export default {
     "Add every sound in this folder (asks for one when the field is empty)",
   "panel.filter": "Filter by name or folder…",
   "panel.libraryHint":
-    "<b>Browse…</b> adds the files you pick and remembers them; <b>Add folder</b> takes every sound in the folder. Click a tile to play it into the cable - it is decoded on first use - and <b>×</b> removes it from the list.",
+    "<b>Browse…</b> adds the files you pick and remembers them; <b>Add folder</b> takes every sound in the folder. You can also <b>drop files or a whole folder onto this window</b>. Click a tile to play it into the cable - it is decoded on first use - and <b>×</b> removes it from the list.",
   "panel.cable": "Virtual output · cable",
+  "panel.cableAuto": "— automatic: the first cable found —",
   "panel.cableMissing":
     "No virtual cable found - install VB-CABLE (or VoiceMeeter) to send sounds to Discord/OBS.",
-  "panel.cableHint": "Taken from the DSP window; picking another one applies at once.",
+  "panel.cableHint":
+    "The panel's own output, independent of the DSP window. \"Automatic\" takes the first cable this PC has; picking a device applies it at once.",
   "panel.monitor": "Monitor · hear the sounds yourself",
   "panel.master": "Sounds · what the others hear (cable)",
   "panel.headphones": "Headphones · only you hear this",
@@ -335,6 +348,8 @@ export default {
   "panel.ready": "ready",
   "panel.devicesFailed": "Devices: {error}",
   "panel.addingFolder": "adding the folder…",
+  "panel.addingFiles": "adding the sounds…",
+  "panel.dropHere": "Drop files or a folder here to add them",
 
   // --- Library and mini-player ---------------------------------------------
   "sound.previous": "Previous sound",
@@ -427,6 +442,16 @@ export default {
   "settings.compactHint": "Tighter paddings and a shorter title bar.",
   "settings.appearanceNote":
     "One look for both windows, stored in {path}. Saving it as a preset keeps it around while you experiment.",
+  // The red button at the end of the pane: the one control that throws work away.
+  "settings.appearanceReset": "Delete the appearance settings",
+  "settings.appearanceResetHint":
+    "Puts the theme, the accent, every colour override, the wallpaper, the density and the saved looks back to the defaults. Language, hotkeys and the startup entry are not appearance and stay.",
+  "settings.appearanceResetButton": "Delete the appearance settings…",
+  "settings.appearanceResetAsk":
+    "Do you really want to delete the appearance settings? This will delete all of your appearance settings.",
+  "settings.appearanceResetIrreversible": "This action cannot be undone.",
+  "settings.appearanceResetConfirm": "Delete",
+  "settings.appearanceResetFailed": "Could not delete the appearance settings: {error}",
   "settings.saveFailed": "Could not save: {error}",
   "settings.bindingsEditable":
     "One combination belongs to one action. Click a field and press the keys; a warning means another program already owns them. Win+Z is left to Windows (it opens the Snap Layouts flyout before any application sees it).",

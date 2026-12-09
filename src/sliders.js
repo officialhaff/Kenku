@@ -19,7 +19,15 @@ export function paintSlider(slider) {
   const percent = max > min ? ((value - min) / (max - min)) * 100 : 0;
   slider.style.setProperty("--fill", `${percent.toFixed(2)}%`);
   const readout = slider.id ? document.getElementById(`${slider.id}-value`) : null;
-  if (readout) readout.textContent = `${Math.round(value)}%`;
+  if (!readout) return;
+  // A slider may name its unit (`data-unit="dB"`): a level in dB is not a share of a
+  // range, so its readout prints a signed number with one decimal instead of `42%`.
+  const unit = slider.dataset.unit;
+  if (unit) {
+    readout.textContent = `${value > 0 ? "+" : ""}${value.toFixed(1)} ${unit}`;
+  } else {
+    readout.textContent = `${Math.round(value)}%`;
+  }
 }
 
 /// Repaints every slider under `root` (the whole document by default).

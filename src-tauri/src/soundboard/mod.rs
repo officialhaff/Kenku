@@ -28,6 +28,11 @@ pub mod device;
 #[path = "../audio/rt.rs"]
 #[allow(dead_code)] // shared with `audio/engine.rs`; the panel uses MMCSS only
 pub mod rt;
+// The gain ramp is the same file the DSP chain's `Gain` effect uses: the panel's
+// microphone trim and the effect have to sound alike, and one implementation is the
+// only way to promise that.
+#[path = "../audio/gain.rs"]
+pub mod gain;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -42,7 +47,9 @@ use crate::routing::Routing;
 /// What the panel shows in its status card.
 #[derive(Debug, Clone, Serialize)]
 pub struct SoundboardStatus {
-    /// Cable the sounds are written to (empty = the system default output).
+    /// Cable the sounds are written to - the device the open stream really uses,
+    /// which is the panel's own choice (`soundboard.json`) and not the DSP
+    /// window's. Empty only when the machine has no output device at all.
     pub cable: String,
     /// Local monitor, empty when the user does not want to hear the sounds.
     pub monitor: String,
@@ -68,6 +75,10 @@ pub struct SoundboardStatus {
     /// Microphone the passthrough captures (empty = system default).
     pub mic: String,
     pub mic_gain: f32,
+    /// Microphone trim in dB - the "Mic gain" slider. Separate from `mic_gain`
+    /// (the level fader) and boosted the same way the DSP chain's `Gain` effect
+    /// does it: up to +24 dB, ramped so it cannot click.
+    pub mic_boost: f32,
     /// Which of the microphone's channels feed the cable: `stereo`, `left`,
     /// `right` or `mix`. A single microphone on an audio interface arrives on one
     /// channel of a stereo endpoint, so `stereo` would put the voice on one side.
@@ -85,9 +96,13 @@ pub struct SoundboardStatus {
 const NOT_OPEN: &str = "the output stream is not open";
 
 struct Inner {
-    /// What the DSP window last wrote to `routing.json`.
+    /// What the DSP window last wrote to `routing.json`. Only a *seed*: the panel
+    /// owns its devices once it has been run, so the two windows are independent.
     routing: Routing,
-    /// Effective devices: start from the routing file, can be overridden here.
+    /// The output the sounds go to - the panel's own choice, resolved against the
+    /// hardware by [`Soundboard::open`] (see [`choose_cable`]). Also what the
+    /// status card reports, so the picker can never show a device the stream is
+    /// not using.
     cable: String,
     monitor: String,
     folder: String,
@@ -112,6 +127,9 @@ struct Inner {
     /// microphone the DSP window picked, so it "just works" after one setup.
     mic: String,
     mic_gain: f32,
+    /// Microphone trim in dB (the "Mic gain" slider): a boost for a quiet
+    /// microphone, applied by the mixer's ramp - live, no re-open.
+    mic_boost: f32,
     /// How that microphone's device channels are folded into the cable. The panel
     /// has its own copy of the DSP window's choice: they are separate processes and
     /// may well be pointed at different microphones.
@@ -168,9 +186,17 @@ impl Soundboard {
             })
             .collect();
 
+        // The cable is the panel's own device: the DSP window's routing only seeds a
+        // panel that has never chosen one. Otherwise a cable picked here would be
+        // overwritten on every start by whatever the DSP window happens to say, and
+        // "no DSP configuration" would leave the panel with no output at all.
+        let cable = settings
+            .cable
+            .clone()
+            .unwrap_or_else(|| routing.cable.clone());
         let soundboard = Self {
             inner: Mutex::new(Inner {
-                cable: routing.cable.clone(),
+                cable,
                 monitor: settings.monitor.clone(),
                 folder: settings.folder.clone(),
                 routing,
@@ -184,6 +210,10 @@ impl Soundboard {
                 passthrough: settings.passthrough,
                 mic,
                 mic_gain: settings.mic_gain,
+                mic_boost: settings.mic_boost.clamp(
+                    player::MIC_BOOST_MIN_DB,
+                    player::MIC_BOOST_MAX_DB,
+                ),
                 mic_channels: InputChannelMode::parse(&settings.mic_channels),
                 error: None,
             }),
@@ -211,11 +241,13 @@ impl Soundboard {
         let settings = {
             let inner = self.inner.lock();
             settings::Settings {
+                cable: Some(inner.cable.clone()),
                 monitor: inner.monitor.clone(),
                 master: inner.master,
                 monitor_gain: inner.monitor_gain,
                 mic: inner.mic.clone(),
                 mic_gain: inner.mic_gain,
+                mic_boost: inner.mic_boost,
                 mic_channels: inner.mic_channels.as_str().to_string(),
                 passthrough: inner.passthrough,
                 folder: inner.folder.clone(),
@@ -232,50 +264,63 @@ impl Soundboard {
     }
 
     /// Opens the cable stream (and the monitor, if one was picked). Idempotent.
+    ///
+    /// The output is resolved against the hardware first (see [`choose_cable`]) and
+    /// the result is remembered: a panel that has never been configured starts on
+    /// this machine's first virtual cable (then the system default output) without
+    /// the DSP window having to pick anything, and a cable that has been unplugged
+    /// or renamed since the last run is replaced instead of leaving the panel mute.
     pub fn open(&self) -> Result<(), String> {
-        let mut inner = self.inner.lock();
-        if inner.player.is_some() {
-            return Ok(());
-        }
-        let cable = inner.cable.clone();
-        let monitor = inner.monitor.clone();
-        if cable.trim().is_empty() {
-            let message =
-                "no virtual output selected - pick the cable in the DSP window or here".to_string();
-            inner.error = Some(message.clone());
-            return Err(message);
-        }
-        // Passthrough is built with the player: its ring only exists when the
-        // microphone does, which keeps the audio callback lock free.
-        let mic = inner.passthrough.then(|| player::MicConfig {
-            device: inner.mic.clone(),
-            channels: inner.mic_channels,
-        });
-        let gain = inner.mic_gain;
-        let headphone = inner.monitor_gain;
-        match player::Player::open(&cable, &monitor, mic.as_ref()) {
-            Ok(mut player) => {
-                player.set_master(inner.master);
-                player.set_monitor_gain(headphone);
-                player.set_mic_gain(gain);
-                // One line with what actually opened - the panel has no way to log
-                // to a console in release, and "which device did it pick?" is the
-                // first question of every bug report.
-                eprintln!(
-                    "[soundboard] cable {:?}, monitor {:?}, mic {:?}",
-                    player.cable_info(),
-                    player.monitor_info(),
-                    player.mic_info(),
-                );
-                inner.player = Some(Arc::new(Mutex::new(player)));
-                inner.error = None;
-                Ok(())
+        let (result, remembered) = {
+            let mut inner = self.inner.lock();
+            if inner.player.is_some() {
+                return Ok(());
             }
-            Err(err) => {
-                inner.error = Some(err.clone());
-                Err(err)
-            }
+            let cable = choose_cable(&inner.cable, &device::list_devices().outputs);
+            let remembered = cable != inner.cable;
+            inner.cable = cable.clone();
+            let monitor = inner.monitor.clone();
+            // Passthrough is built with the player: its ring only exists when the
+            // microphone does, which keeps the audio callback lock free.
+            let mic = inner.passthrough.then(|| player::MicConfig {
+                device: inner.mic.clone(),
+                channels: inner.mic_channels,
+            });
+            let gain = inner.mic_gain;
+            let boost = inner.mic_boost;
+            let headphone = inner.monitor_gain;
+            let result = match player::Player::open(&cable, &monitor, mic.as_ref()) {
+                Ok(mut player) => {
+                    player.set_master(inner.master);
+                    player.set_monitor_gain(headphone);
+                    player.set_mic_gain(gain);
+                    player.set_mic_boost(boost);
+                    // One line with what actually opened - the panel has no way to log
+                    // to a console in release, and "which device did it pick?" is the
+                    // first question of every bug report.
+                    eprintln!(
+                        "[soundboard] cable {:?}, monitor {:?}, mic {:?}",
+                        player.cable_info(),
+                        player.monitor_info(),
+                        player.mic_info(),
+                    );
+                    inner.player = Some(Arc::new(Mutex::new(player)));
+                    inner.error = None;
+                    Ok(())
+                }
+                Err(err) => {
+                    inner.error = Some(err.clone());
+                    Err(err)
+                }
+            };
+            (result, remembered)
+        };
+        // Outside the lock: `persist` takes it again (and `parking_lot::Mutex` is
+        // not re-entrant).
+        if remembered {
+            self.persist();
         }
+        result
     }
 
     /// Closes and re-opens the streams. Used by every control that changes the
@@ -375,6 +420,29 @@ impl Soundboard {
             let player = inner.player.clone();
             if let Some(player) = player {
                 player.lock().set_mic_gain(gain);
+            }
+        }
+        self.persist();
+    }
+
+    /// Microphone trim in dB - the "Mic gain" slider, the panel's answer to a
+    /// microphone that is simply too quiet.
+    ///
+    /// Live like the level (the ramp lives in the mixer, so no stream is re-opened),
+    /// and clamped to the range the DSP chain's `Gain` effect offers. A `NaN` from a
+    /// broken page falls back to 0 dB instead of silencing the voice.
+    pub fn set_mic_boost(&self, value: f32) {
+        {
+            let mut inner = self.inner.lock();
+            inner.mic_boost = if value.is_finite() {
+                value.clamp(player::MIC_BOOST_MIN_DB, player::MIC_BOOST_MAX_DB)
+            } else {
+                0.0
+            };
+            let boost = inner.mic_boost;
+            let player = inner.player.clone();
+            if let Some(player) = player {
+                player.lock().set_mic_boost(boost);
             }
         }
         self.persist();
@@ -656,6 +724,7 @@ impl Soundboard {
             passthrough: inner.passthrough,
             mic: inner.mic.clone(),
             mic_gain: inner.mic_gain,
+            mic_boost: inner.mic_boost,
             mic_channels: inner.mic_channels.as_str().to_string(),
             mic_info: inner
                 .player
@@ -683,5 +752,84 @@ impl Soundboard {
 impl Default for Soundboard {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The output the streams really open, given what the user picked.
+///
+/// A saved cable that is still plugged in wins - that is the panel's own choice and
+/// the reason it no longer depends on the DSP window being configured. Everything
+/// else falls back, in this order:
+///
+/// 1. "automatic" (`requested` empty),
+/// 2. a saved cable that is gone (unplugged, renamed in the Windows sound settings,
+///    the file copied from another machine),
+///
+/// to the first virtual output the machine has, and finally to an empty name - which
+/// [`player::Player::open`] reads as "the system default output", so the panel still
+/// plays through the speakers instead of going silent. `""` is also what the UI shows
+/// as "automatic".
+fn choose_cable(requested: &str, outputs: &[device::DeviceInfo]) -> String {
+    if !requested.trim().is_empty() && outputs.iter().any(|entry| entry.name == requested) {
+        return requested.to_string();
+    }
+    outputs
+        .iter()
+        .find(|entry| entry.is_virtual)
+        .map(|entry| entry.name.clone())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One entry of a fabricated device list: only the fields `choose_cable` reads
+    /// are filled, because enumerating real endpoints is not something a test may
+    /// depend on.
+    fn output(name: &str, is_virtual: bool) -> device::DeviceInfo {
+        device::DeviceInfo {
+            name: name.to_string(),
+            is_default: false,
+            is_virtual,
+            id: String::new(),
+            channels: 2,
+            sample_rate: 48_000,
+            sample_format: "f32".to_string(),
+            driver: None,
+            interface: String::new(),
+            device_type: String::new(),
+        }
+    }
+
+    /// The panel is independent of the DSP window: with nothing configured it picks a
+    /// cable itself, and a cable that is gone is replaced rather than left silent.
+    #[test]
+    fn choose_cable_is_independent_of_the_dsp_window() {
+        let outputs = vec![
+            output("Динамики (Realtek(R) Audio)", false),
+            output("CABLE Input (VB-Audio Virtual Cable)", true),
+        ];
+
+        // Nothing saved ("automatic"): the machine's cable, not the speakers.
+        assert_eq!(
+            choose_cable("", &outputs),
+            "CABLE Input (VB-Audio Virtual Cable)"
+        );
+        // A saved cable that is still there is kept, even a non-virtual one.
+        assert_eq!(
+            choose_cable("Динамики (Realtek(R) Audio)", &outputs),
+            "Динамики (Realtek(R) Audio)"
+        );
+        // Unplugged since the last run: fall back instead of failing to open.
+        assert_eq!(
+            choose_cable("CABLE Input (VB-Audio Cable A)", &outputs),
+            "CABLE Input (VB-Audio Virtual Cable)"
+        );
+
+        // No cable at all: an empty name, which the player reads as "system default".
+        let speakers_only = vec![output("Динамики (Realtek(R) Audio)", false)];
+        assert_eq!(choose_cable("", &speakers_only), "");
+        assert_eq!(choose_cable("CABLE Input (gone)", &speakers_only), "");
     }
 }

@@ -21,6 +21,7 @@ import { initTitlebar } from "./titlebar.js";
 const cableSelect = document.querySelector("#cable-device");
 const cableHint = document.querySelector("#cable-hint");
 const monitorSelect = document.querySelector("#monitor-device");
+const monitorDefaultHint = document.querySelector("#monitor-default-hint");
 const monitorGain = document.querySelector("#monitor-gain");
 const applyBtn = document.querySelector("#apply-btn");
 const browseBtn = document.querySelector("#browse-btn");
@@ -58,6 +59,7 @@ const micSelect = document.querySelector("#mic-device");
 const micChannelsField = document.querySelector("#mic-channels-field");
 const micChannels = document.querySelector("#mic-channels");
 const micGain = document.querySelector("#mic-gain");
+const micBoost = document.querySelector("#mic-boost");
 const passthroughEnabled = document.querySelector("#passthrough-enabled");
 const passthroughValue = document.querySelector("#passthrough-value");
 const micState = document.querySelector("#mic-state");
@@ -73,6 +75,7 @@ let inputDevices = [];
 /// Coalesces slider drags into one IPC call.
 let masterTimer = 0;
 let micTimer = 0;
+let micBoostTimer = 0;
 let monitorTimer = 0;
 /// Last track the backend reported (id, playhead, length, playing).
 let currentTrack = null;
@@ -152,6 +155,9 @@ function renderSelect(select, devices, emptyLabel) {
       (device.is_virtual ? t("device.virtualSuffix") : "") +
       (device.channels > 0 ? t("device.channelsSuffix", { channels: device.channels }) : "");
     option.title = deviceDetails(device);
+    // "This is the device Windows plays everything on" - the monitor warning needs
+    // it, and it survives a re-render of the list.
+    option.dataset.default = device.is_default ? "1" : "0";
     select.appendChild(option);
   }
   if ([...select.options].some((option) => option.value === previous)) {
@@ -300,9 +306,11 @@ async function loadDevices() {
     lastDevices = { outputs: list.outputs, inputs: list.inputs };
 
     // Only virtual cables make sense as "send it to another application"; the
-    // same rule `src/main.js` uses for the DSP window's Virtual output.
+    // same rule `src/main.js` uses for the DSP window's Virtual output. "Automatic"
+    // is a real choice: the panel then picks the machine's first cable itself, which
+    // is why it plays without the DSP window being configured.
     const cables = list.outputs.filter((device) => device.is_virtual);
-    renderSelect(cableSelect, cables, t("common.none"));
+    renderSelect(cableSelect, cables, t("panel.cableAuto"));
     if (routing.cable && cables.some((device) => device.name === routing.cable)) {
       cableSelect.value = routing.cable;
     } else if (cables.length > 0) {
@@ -323,6 +331,8 @@ async function loadDevices() {
     }
     // The channel picker depends on the microphone that is selected now.
     syncMicChannels();
+    // ...and the monitor hint on the device it ended up on.
+    syncMonitorDefaultWarning();
   } catch (err) {
     setStatus("error", "panel.devicesFailed", { error: err });
   }
@@ -341,15 +351,27 @@ function updateCableHint(cables) {
   cableHint.classList.toggle("warn", cables === 0);
 }
 
+/// The monitor plays on the default playback device, and that is exactly the
+/// endpoint a Discord screen share records - so the hint under the picker says what
+/// the viewers would hear. The panel has no on/off switch: a selected device *is*
+/// playing.
+function syncMonitorDefaultWarning() {
+  const option = monitorSelect.selectedOptions[0];
+  monitorDefaultHint.hidden = !(Boolean(monitorSelect.value) && option?.dataset.default === "1");
+}
+
 /// Repaints the four device pickers from the list already in memory.
 function relabelDevices() {
   if (!lastDevices) return;
   const cables = lastDevices.outputs.filter((device) => device.is_virtual);
   const monitors = lastDevices.outputs.filter((device) => !device.is_virtual);
-  renderSelect(cableSelect, cables, t("common.none"));
+  renderSelect(cableSelect, cables, t("panel.cableAuto"));
   renderSelect(monitorSelect, monitors, t("common.none"));
   renderSelect(micSelect, lastDevices.inputs, t("common.systemDefault"));
   updateCableHint(lastCableCount);
+  // `renderSelect` kept the selection; the hint has to follow it (and its text is
+  // repainted by `initI18n` on its own).
+  syncMonitorDefaultWarning();
 }
 
 
@@ -368,10 +390,17 @@ function selectDevice(select, name) {
 // "playing" number does not look broken.
 let statusInFlight = false;
 
+/// Polls the engine and repaints the status line, the stream numbers, the
+/// microphone card and the mini-player. Returns what it read, so a caller that
+/// just changed a device can put the pickers back in step with the backend
+/// (`undefined` when another poll was already in flight).
 async function refreshStatus() {
-  if (statusInFlight) return;
+  if (statusInFlight) return undefined;
   statusInFlight = true;
   try {
+    // The moment the status is asked for: the playhead it carries is read between
+    // this and the answer, and `renderPlayer` extrapolates from it from then on.
+    const askedAt = performance.now();
     const status = await invoke("soundboard_status");
     setStatus(
       status.running ? "running" : "error",
@@ -394,9 +423,11 @@ async function refreshStatus() {
     // The headphone slider does nothing until a monitor device is actually open.
     monitorGain.disabled = !status.monitor_device;
     renderMic(status);
-    renderPlayer(status);
+    renderPlayer(status, askedAt);
+    return status;
   } catch (err) {
     setStatus("error", `${err}`);
+    return undefined;
   } finally {
     statusInFlight = false;
   }
@@ -405,36 +436,116 @@ async function refreshStatus() {
 // --- Mini-player -------------------------------------------------------------
 //
 // One track at a time: a tile click makes that sound the current track, and the
-// transport in the title bar owns it from then on (pause, seek, next). The
-// playhead comes from the audio callback through `soundboard_status`, so what the
-// slider shows is what the cable is really playing.
+// transport in the title bar owns it from then on (pause, seek, next). The playhead
+// comes from the audio callback through `soundboard_status` - that is the truth - but
+// the status is polled every 400 ms, so the timeline is *drawn* on every animation
+// frame instead: it starts from the reported position and advances with the wall
+// clock until the next report arrives. Without that the slider only moved twice a
+// second, in visible steps.
+
+/// The last position the engine reported, when that report was *asked for*
+/// (`performance.now()`, the clock the animation frames use), and whether time may
+/// advance on its own. `null` until a track is loaded.
+let trackAnchor = null;
+/// The animation frame driving the transport; 0 while it is idle.
+let transportFrame = 0;
+/// What the slider and the clock show right now, in ms.
+let shownPosition = 0;
+/// Last value written into the slider (0..1000): a frame only repaints on change.
+let shownTick = -1;
+
+/// Where the playhead is *now*: the reported position plus the time since it was
+/// reported (nothing while the track is paused).
+function playheadNow(now) {
+  const anchor = trackAnchor;
+  if (!anchor) return 0;
+  const elapsed = anchor.playing ? Math.max(0, now - anchor.receivedAt) : 0;
+  return Math.min(anchor.position + elapsed, anchor.duration);
+}
+
+/// Paints the slider and the clock from `shownPosition`.
+function paintTransport() {
+  const duration = trackAnchor?.duration ?? 0;
+  if (duration <= 0) return;
+  const tick = Math.round((shownPosition / duration) * 1000);
+  if (tick !== shownTick) {
+    shownTick = tick;
+    seek.value = String(tick);
+    // The filled part is a custom property, and a programmatic `value =` fires no
+    // `input` event for `sliders.js`.
+    paintSlider(seek);
+  }
+  const label = `${formatTime(shownPosition)} / ${formatTime(duration)}`;
+  if (playerTime.textContent !== label) playerTime.textContent = label;
+}
+
+/// One animation frame of the transport.
+function stepTransport(now) {
+  transportFrame = 0;
+  const anchor = trackAnchor;
+  if (!anchor || !anchor.playing) return;
+  // While the user drags the timeline, the thumb is the truth.
+  if (!seeking) {
+    shownPosition = playheadNow(now);
+    paintTransport();
+  }
+  transportFrame = requestAnimationFrame(stepTransport);
+}
+
+function startTransportLoop() {
+  if (!transportFrame) transportFrame = requestAnimationFrame(stepTransport);
+}
+
+function stopTransportLoop() {
+  if (transportFrame) cancelAnimationFrame(transportFrame);
+  transportFrame = 0;
+}
 
 /// Mirrors the transport into the title bar and marks the playing tile.
-function renderPlayer(status) {
+///
+/// `askedAt` is the moment `soundboard_status` was requested: the position it carries
+/// was read somewhere between then and now, so anchoring the extrapolation there keeps
+/// the playhead from stepping back a few milliseconds on every poll.
+function renderPlayer(status, askedAt) {
   currentTrack = status.track ?? null;
   const track = currentTrack;
-  playBtn.textContent = track && track.playing ? "⏸" : "▶";
-  playBtn.title = track && track.playing ? t("sound.pause") : t("sound.play");
+  const playing = Boolean(track && track.playing);
+  playBtn.textContent = playing ? "⏸" : "▶";
+  playBtn.title = playing ? t("sound.pause") : t("sound.play");
   seek.disabled = !track;
 
   if (!track) {
+    trackAnchor = null;
+    stopTransportLoop();
     playerName.textContent = t("sound.nothingSelected");
     playerTime.textContent = "0:00";
-    seek.value = "0";
+    if (shownTick !== -1) {
+      shownTick = -1;
+      seek.value = "0";
+      paintSlider(seek);
+    }
     markCurrent(null);
     return;
   }
 
   const entry = sounds.find((sound) => sound.id === track.id);
   playerName.textContent = entry ? entry.name : `#${track.id}`;
-  if (!seeking) {
-    playerTime.textContent = `${formatTime(track.position_ms)} / ${formatTime(track.duration_ms)}`;
-    const ratio = track.duration_ms > 0 ? track.position_ms / track.duration_ms : 0;
-    seek.value = String(Math.round(ratio * 1000));
-    // The playhead is written from the poll, so the fill has to be painted here.
-    paintSlider(seek);
-  }
   markCurrent(track.id);
+
+  const duration = Math.max(0, track.duration_ms);
+  trackAnchor = {
+    position: Math.min(Math.max(0, track.position_ms), duration),
+    receivedAt: Number.isFinite(askedAt) ? askedAt : performance.now(),
+    playing,
+    duration,
+  };
+  // A drag owns the slider until it ends (see the `change` handler).
+  if (seeking) return;
+
+  shownPosition = playheadNow(performance.now());
+  paintTransport();
+  if (playing) startTransportLoop();
+  else stopTransportLoop();
 }
 
 function markCurrent(id) {
@@ -626,18 +737,24 @@ playBtn.addEventListener("click", async () => {
 prevBtn.addEventListener("click", () => stepTrack(-1));
 nextBtn.addEventListener("click", () => stepTrack(1));
 
-// Dragging the timeline: the label follows the finger, the seek is sent once the
-// drag ends (and polling keeps its hands off the slider meanwhile).
+// Dragging the timeline: the thumb is the truth while the finger is down (the
+// animation frame skips the slider then), the seek is sent once the drag ends, and
+// the clock keeps following the finger through `paintSlider` in `sliders.js`.
 seek.addEventListener("pointerdown", () => {
   seeking = true;
+  stopTransportLoop();
 });
 window.addEventListener("pointerup", () => {
   seeking = false;
+  // A click on the thumb changes nothing, so no `change` follows: restart the
+  // animation anyway, or the timeline would stand still until the next poll.
+  if (trackAnchor?.playing) startTransportLoop();
 });
 seek.addEventListener("input", () => {
   const track = currentTrack;
   if (!track || track.duration_ms <= 0) return;
   const position = (Number(seek.value) / 1000) * track.duration_ms;
+  shownPosition = position;
   playerTime.textContent = `${formatTime(position)} / ${formatTime(track.duration_ms)}`;
 });
 seek.addEventListener("change", async () => {
@@ -645,6 +762,14 @@ seek.addEventListener("change", async () => {
   seeking = false;
   if (!track || track.duration_ms <= 0) return;
   const position = (Number(seek.value) / 1000) * track.duration_ms;
+  // Draw from the new position immediately: waiting for the next poll would show
+  // the playhead jumping back to where the drag started.
+  if (trackAnchor) {
+    trackAnchor = { ...trackAnchor, position, receivedAt: performance.now() };
+    shownPosition = position;
+    paintTransport();
+    if (trackAnchor.playing) startTransportLoop();
+  }
   try {
     await invoke("seek_track", { positionMs: position });
   } catch (err) {
@@ -717,6 +842,45 @@ monitorGain.addEventListener("input", () => {
     invoke("set_monitor_gain", { value: Number(monitorGain.value) / 100 }).catch(() => {});
   }, 120);
 });
+
+// --- Drag & drop -------------------------------------------------------------
+//
+// Files (and whole folders) dragged from Explorer land straight in the library.
+// The panel runs with Tauri's own drop handler (`dragDropEnabled` in
+// `soundboard/tauri.conf.json`), because a web page cannot learn the *path* of a
+// dropped file on Windows: an HTML5 `drop` event carries a `File` object with no
+// path, and the decoder needs the path. Tauri reports the paths instead, as a
+// `tauri://drag-*` event on this window.
+
+/// Paints (or clears) the dashed drop frame: it names what the drop will do, so a
+/// drag over the window is never a guess.
+function paintDrag(active) {
+  document.body.classList.toggle("is-file-drag", Boolean(active));
+}
+
+async function loadDropListeners() {
+  try {
+    const { listen } = window.__TAURI__.event;
+    await listen("tauri://drag-enter", () => paintDrag(true));
+    // The frame has to go when the pointer leaves the window - and after a drop.
+    await listen("tauri://drag-leave", () => paintDrag(false));
+    await listen("tauri://drag-drop", async (event) => {
+      paintDrag(false);
+      const paths = event.payload?.paths ?? [];
+      if (paths.length === 0) return;
+      setStatus("", "panel.addingFiles");
+      try {
+        // One command for the whole drop: the backend adds the files and scans
+        // the folders, and answers with the complete list.
+        applyUpdate(await invoke("drop_sounds", { paths }));
+      } catch (err) {
+        setStatus("error", `${err}`);
+      }
+    });
+  } catch (err) {
+    // No event API: the panel has no drag & drop, and Browse… still works.
+  }
+}
 
 // --- Microphone passthrough --------------------------------------------------
 //
@@ -831,6 +995,15 @@ micGain.addEventListener("input", () => {
   }, 120);
 });
 
+/// The trim in dB - the panel's copy of the DSP chain's Gain effect. Live, no
+/// re-open: the backend ramps it (20 ms), so dragging this is click-free.
+micBoost.addEventListener("input", () => {
+  clearTimeout(micBoostTimer);
+  micBoostTimer = setTimeout(() => {
+    invoke("set_mic_boost", { value: Number(micBoost.value) }).catch(() => {});
+  }, 120);
+});
+
 /// Re-opens the streams on whatever the selects say. Called on every device
 /// change: a select that shows something the backend is not playing is exactly the
 /// confusion this panel had, so the two can never disagree.
@@ -844,7 +1017,12 @@ async function applyDevices() {
   } catch (err) {
     setStatus("error", `${err}`);
   }
-  await refreshStatus();
+  // The backend resolves "automatic" (and replaces a cable that is gone), so the
+  // picker is put back in step with what is really open instead of keeping a guess.
+  const status = await refreshStatus();
+  if (status) selectDevice(cableSelect, status.cable);
+  // A monitor the panel has just started playing on may be the default device.
+  syncMonitorDefaultWarning();
 }
 
 applyBtn.addEventListener("click", applyDevices);
@@ -887,8 +1065,9 @@ tabDsp.addEventListener("click", async () => {
 // `window_fade.rs` hides the panel only after telling the page to fade itself out,
 // and tells it again once the window is back - the same two events and the same
 // CSS class the DSP window uses (`styles.css` animates `body`, the window
-// background sits on `html` so there is no white flash). Closing or minimizing the
-// panel therefore looks exactly like closing the DSP window.
+// background sits on `html` so there is no white flash). Closing the panel therefore
+// looks exactly like closing the DSP window. Minimizing fires neither event: the
+// panel is simply minimized into the taskbar, so it has to come back un-faded.
 
 const WINDOW_HIDDEN_CLASS = "is-window-hidden";
 
@@ -935,6 +1114,9 @@ window.addEventListener("i18n:changed", relocalize);
 
 async function init() {
   loadWindowAnimationListeners();
+  // Files dragged from Explorer are added to the library (see the drag & drop
+  // section below).
+  loadDropListeners();
   // The gear popup: appearance, these extra bindings, About - and the language,
   // which is read from `settings.json` before anything draws text.
   await initAppSettings();
@@ -948,6 +1130,7 @@ async function init() {
     masterSlider.value = String(Math.round((status.master ?? 0.5) * 100));
     monitorGain.value = String(Math.round((status.monitor_gain ?? 0.5) * 100));
     micGain.value = String(Math.round((status.mic_gain ?? 1) * 100));
+    micBoost.value = String(status.mic_boost ?? 0);
     // Restored from the engine, not dragged: the filled part needs a repaint.
     paintSliders();
     if (status.folder) folderPath.value = status.folder;
@@ -961,6 +1144,9 @@ async function init() {
     selectDevice(cableSelect, status.cable);
     selectDevice(monitorSelect, status.monitor);
     selectDevice(micSelect, status.mic);
+    // The status may have picked a monitor the enumeration would not have: the
+    // warning follows the selection that is really playing.
+    syncMonitorDefaultWarning();
   }
 
   await loadEntries().catch((err) => setStatus("error", `${err}`));

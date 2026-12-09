@@ -4,6 +4,7 @@ pub mod device;
 pub mod dsp;
 pub mod effects;
 pub mod engine;
+pub mod gain;
 pub mod host;
 pub mod pe;
 pub mod preset;

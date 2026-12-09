@@ -86,6 +86,20 @@ pub fn wallpaper_dir() -> Option<PathBuf> {
     path()?.parent().map(|dir| dir.join("wallpapers"))
 }
 
+/// Deletes the pictures the app copied into its own folder.
+///
+/// The originals are the user's and are never touched: what goes is the copy that
+/// was made when the picture was picked, because nothing in the settings points at
+/// it any more.
+fn remove_wallpaper_files() {
+    let Some(dir) = wallpaper_dir() else {
+        return;
+    };
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
 /// How many pixels the wallpaper may be blurred by, and how much of the window
 /// colour is laid over it (percent).
 pub const WALLPAPER_BLUR_MAX: u8 = 40;
@@ -304,6 +318,14 @@ impl Default for AppSettings {
 }
 
 impl AppSettings {
+    /// The file without the look: every appearance field back to its default and the
+    /// saved looks gone. Language, bindings and the startup entry are not appearance
+    /// and stay - that is the difference between this and deleting the file.
+    pub fn reset_appearance(mut self) -> Self {
+        self.appearance = Appearance::default();
+        self.presets.clear();
+        self
+    }
     /// Reads the file. A missing or broken file is not an error: the defaults are a
     /// usable application, and a settings file must never stop one from starting.
     pub fn load() -> Self {
@@ -600,11 +622,25 @@ impl Settings {
             settings.appearance.wallpaper = None;
             settings.save();
         }
-        if let Some(dir) = wallpaper_dir() {
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let _ = std::fs::remove_file(entry.path());
-            }
+        remove_wallpaper_files();
+    }
+
+    /// Deletes the look: every appearance setting back to its default, the saved looks
+    /// removed and the copied wallpaper deleted. Language, bindings and the startup
+    /// entry belong to the General tab and stay.
+    ///
+    /// The caller announces the change (`broadcast`), which is what makes both windows
+    /// repaint with the defaults - and repaint their own window background.
+    pub fn reset_appearance(&self) {
+        {
+            let mut guard = self.inner.lock();
+            // The pure half (`AppSettings::reset_appearance`) is what the unit test
+            // covers; this only stores the result.
+            let cleared = guard.clone().reset_appearance();
+            *guard = cleared;
+            guard.save();
         }
+        remove_wallpaper_files();
     }
 
     /// The picture as a `data:` URL, or `None` when there is none.
@@ -716,6 +752,19 @@ pub fn set_app_appearance(state: State<'_, Settings>, appearance: Appearance) ->
     state.snapshot()
 }
 
+/// Deletes the whole look - theme, accent, colour overrides, wallpaper, density and
+/// the saved looks - and tells both windows to repaint.
+///
+/// The General tab's settings (language, startup entry) and the panel's action
+/// bindings are not appearance and are left alone. The page asks first: this is the
+/// only command in the popup that throws work away.
+#[tauri::command]
+pub fn reset_app_appearance(state: State<'_, Settings>) -> Snapshot {
+    state.reset_appearance();
+    broadcast();
+    state.snapshot()
+}
+
 /// Adds or removes the Windows startup entry.
 ///
 /// The General tab's switch and the tray's "Автозагрузка" tick are the same thing:
@@ -817,6 +866,32 @@ mod tests {
         assert!(!settings.appearance.compact);
         assert!(settings.bindings.is_empty());
         assert_eq!(settings.language, "en", "English is what a fresh install speaks");
+    }
+
+    /// The Appearance tab's red button: the look and the saved looks go, everything
+    /// that is not appearance (language, bindings, startup entry) stays.
+    #[test]
+    fn resetting_the_look_keeps_the_rest() {
+        let mut settings = AppSettings::default();
+        settings.appearance.theme = "true-dark".to_string();
+        settings.appearance.accent = "rose".to_string();
+        settings.appearance.compact = true;
+        settings.appearance.colors.insert("--bg".to_string(), "#101014".to_string());
+        settings.appearance.wallpaper = Some("wallpaper.png".to_string());
+        settings.presets.insert("Neon".to_string(), settings.appearance.clone());
+        settings.language = "ru".to_string();
+        settings.bindings.insert("toggle_track".to_string(), "Ctrl+Alt+T".to_string());
+
+        let cleared = settings.reset_appearance();
+
+        assert_eq!(cleared.appearance, Appearance::default(), "the look is back to the defaults");
+        assert!(cleared.presets.is_empty(), "the saved looks go with it");
+        assert_eq!(cleared.language, "ru", "the language is not appearance");
+        assert_eq!(
+            cleared.bindings.get("toggle_track").map(String::as_str),
+            Some("Ctrl+Alt+T"),
+            "hotkeys are not appearance"
+        );
     }
 
     /// A file written before the language existed still loads, and a language this

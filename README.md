@@ -113,8 +113,9 @@ glitches that the previous version had:
    recording endpoint (`CABLE Output`).
 2. In Kenku pick your headphones/speakers as **Monitor** and the cable as
    **Virtual output**. Only one of them is required.
-3. Turn **Hear myself** off while you are in a call (the switch under the monitor
-   device). It mutes only the local monitor - the cable, OBS and Discord keep
+3. Keep **Hear myself** off while you are in a call (the switch under the monitor
+   device) - it starts off, and it is worth turning on only while you tune the
+   voice. It mutes only the local monitor - the cable, OBS and Discord keep
    receiving the processed voice. The stream stays open, so switching it back on
    is instant and adds no latency.
 4. In the other application choose `CABLE Output` as its microphone:
@@ -130,6 +131,42 @@ The **Cable** meter in the Audio panel shows the level arriving on the cable's
 recording side - exactly what the other application records. If it moves while
 you speak, the routing works.
 
+### Screen sharing: viewers hear Kenku (and why)
+
+This is expected Windows behaviour, not a leak in Kenku. When Discord shares a
+screen with audio - and when OBS records "Desktop Audio" - the capture is a WASAPI
+**loopback of the default playback device**: the whole Windows mix. Everything
+Kenku plays *on that device* is part of the stream:
+
+* the **Monitor** of the DSP window - the processed voice, when `Hear myself` is on.
+  It starts **off** for exactly this reason, and turning it on while the monitor is
+  the *default* playback device makes the window say so (the hint under the switch);
+* the panel's **Monitor**, when a device is picked there (it starts on `none`, and
+  the same hint appears under its picker);
+* and everything on the cable, **if `CABLE Input` is the Windows default device** -
+  Kenku writes the voice and the memes there, so the headphones must stay the
+  default output and the cable must be a target only.
+
+There is no "do not capture me" flag for a playback stream: loopback capture sees
+the endpoint mix, so only the application that captures can exclude something -
+Kenku cannot opt itself out. The levers are on the routing side:
+
+1. **`Hear myself` off** while sharing (and the panel's monitor on `none`). The
+   voice still reaches Discord through the microphone (`CABLE Output`), so nothing
+   is lost from the call - only your own local copy disappears.
+2. Want to hear the voice/memes anyway? Point the monitor at a device that is
+   **not** the Windows default output (a second headset, a line-out). Discord only
+   records the default device, so the default stays clear: Discord's own audio and
+   the stream go there, Kenku's copy does not.
+3. In Discord, share an **application window** instead of the whole screen (recent
+   clients on Windows 11 capture just that app's audio), or turn *Share your
+   screen's audio* off in the share dialog - the call's voice never needed it.
+4. In OBS, an **Application Audio Capture** source instead of "Desktop Audio".
+
+The same rule explains the reverse symptom: if the **cable** is the default device,
+Discord's own sounds run into it and the other side hears the stream's audio as
+well - the cable is meant to be a Kenku output and a Discord *input*, nothing else.
+
 ## Sound panel (soundboard)
 
 The `Soundboard` tab next to the title starts a **second program**,
@@ -139,18 +176,25 @@ streams. Sounds go straight into the virtual cable whether or not the voice
 pipeline is running, and a crash there cannot take the voice down - which is the
 whole reason it is a separate process.
 
-* **What the panel takes from the app:** only the routing. The DSP window mirrors
-  the microphone / monitor / cable choice into
-  `%LOCALAPPDATA%\kenku\routing.json`, and the panel reads it on startup and
-  whenever it is shown. Volume, library and device overrides belong to the panel.
-* **Its own settings survive a restart.** The three levels (sounds on the cable,
-  headphones, microphone), the monitor device, the passthrough switch, the
+* **What the panel takes from the app:** only the routing, and only once. The DSP
+  window mirrors the microphone / monitor / cable choice into
+  `%LOCALAPPDATA%\kenku\routing.json`, and a panel that has never chosen a device
+  starts from it. From then on the panel owns its output: the cable it picked lives
+  in `soundboard.json`, so pointing the DSP window at another cable does not move
+  the sounds, and the panel needs no DSP configuration at all - with nothing saved
+  it takes the first virtual cable this PC has (then the system default output) and
+  a cable that has been unplugged is replaced instead of going silent. Volume,
+  library and device overrides belong to the panel.
+* **Its own settings survive a restart.** The cable, the three levels (sounds on the
+  cable, headphones, microphone), the monitor device, the passthrough switch, the
   microphone's channel mapping and the last
   folder live in `%LOCALAPPDATA%\kenku\soundboard.json` - written on every change,
   read at startup. `routing.json` stays the DSP window's file; the panel never
   writes it.
-* **The user picks the sounds.** *Browse…* adds individual files (multi-select) and
-  *Add folder* takes everything inside a folder; either way that list **is** the
+* **The user picks the sounds.** *Browse…* adds individual files (multi-select),
+  *Add folder* takes everything inside a folder, and files or whole folders can be
+  **dragged from Explorer onto the panel** (Tauri's own drop handler, so the page
+  gets real paths). Either way that list **is** the
   library, it is saved in `soundboard.json`, and `×` on a tile detaches a sound.
   Nothing is scanned behind the user's back, files that disappeared since the last
   session are dropped at startup, duplicates (same path, any letter case) are
@@ -211,7 +255,14 @@ whole reason it is a separate process.
   saved in `soundboard.json` as `mic_channels` and applied in the capture callback
   through the same `audio/channels.rs` the voice changer uses), because a single
   microphone on an audio interface arrives on one channel of a stereo endpoint and
-  the raw mapping would put the voice on one side of the cable.
+  the raw mapping would put the voice on one side of the cable. Next to it sit two
+  level controls that do different jobs: **Mic level** (`0-200 %`, the mix fader,
+  saved as `mic_gain`) and **Mic gain** (`-24..+24 dB`, the trim for a microphone
+  that is simply too quiet, saved as `mic_boost`). The trim is the *same algorithm*
+  as the DSP chain's `Gain` effect - literally the same file, `audio/gain.rs`,
+  compiled into both binaries - so a number means the same thing in both windows,
+  it ramps over 20 ms instead of clicking, and 0 dB is a bit-exact bypass that
+  leaves the voice exactly as it was for anyone who never touches it.
 * **Measured latency, not a promise:** "Measure latency" writes a 6 ms tone and
   listens for it on the cable's recording side, then reports the median of 7
   tries. On the machine this was developed on (VB-CABLE, 48 kHz, 10 ms device
@@ -290,6 +341,15 @@ them.
 * **Presets** - `Save` keeps the whole look (colours, wallpaper, density) under a
   name in the same `settings.json`; picking it from the list applies it back, `Delete`
   removes it. A preset is a snapshot, not a patch: what it says is what you get.
+* **Delete the appearance settings** - the last row of the pane, drawn as a danger
+  button (solid red; solid white with black text in True Dark, which has no red). It
+  asks first, because nothing about it can be undone: theme, accent, every colour
+  override, the wallpaper (the copy in `%LOCALAPPDATA%\kenku\wallpapers` goes too),
+  the density and the saved looks are reset, while the language, the extra hotkeys
+  and the startup entry - the General tab - are not appearance and stay. The
+  confirmation is a second `.modal-overlay` laid over the popup (`confirm-overlay`,
+  one z-index up), its `Cancel` button takes the focus, and `Escape` cancels that
+  dialog before it closes the popup underneath.
 
 A change repaints **both** windows: the one you clicked in applies it at once and
 fires the two named events (`Local\kenku-settings-dsp`, `Local\kenku-settings-panel`),
@@ -373,8 +433,9 @@ which is enough because a key is always a plain string.
 | `src-tauri/src/audio/engine.rs` | stream setup, worker thread, jitter buffer, drift correction |
 | `src-tauri/src/audio/device.rs` | the device list: name, channel count, mix format, adapter, connection - and the virtual-cable heuristic |
 | `src-tauri/src/audio/channels.rs` | the mono/stereo mapping of the microphone (`stereo`/`left`/`right`/`mix`), shared with the panel through `#[path]` |
-| `src-tauri/src/audio/effects.rs` | the built-in effects (pitch, noise reduction, tone, gate, limiter, ring mod, echo, reverb), all 1:1 per channel |
+| `src-tauri/src/audio/effects.rs` | the built-in effects (gain, pitch, noise reduction, tone, gate, limiter, ring mod, echo, reverb), all 1:1 per channel |
 | `src-tauri/src/audio/dsp.rs` | the built-in effect chain: slots, parameters, presets, the UI status |
+| `src-tauri/src/audio/gain.rs` | the dB→factor ramp shared by the `Gain` effect and the panel's **Mic gain** slider (`#[path]` in `soundboard/mod.rs`) |
 | `src-tauri/src/audio/host.rs` | out-of-process VST host manager (spawn, commands, status) |
 | `src-tauri/src/audio/pe.rs` | PE export reader used by the plugin scanner |
 | `src-tauri/src/audio/preset.rs` | named presets on disk (voice settings + the whole rack with its parameters) |
@@ -389,8 +450,7 @@ which is enough because a key is always a plain string.
 | `src-tauri/src/ipc.rs` | named events that let the two windows bring each other forward |
 | `src-tauri/src/tray.rs` | tray icon and menu; its entries bring the two windows up |
 | `src-tauri/src/autostart.rs` | the Windows startup entry (`HKCU\...\Run`) behind the General tab and the tray tick |
-| `src-tauri/src/window_fade.rs` | the fade shared by both windows: hide after `window-hide`, restore with `window-show` |
-| `src-tauri/src/window_hook.rs` | Win32 window-procedure hook that turns a minimize into a fade-out (both windows) |
+| `src-tauri/src/window_fade.rs` | the fade shared by both windows: hide after `window-hide`, restore with `window-show` (close to tray only - minimizing is Windows' own) |
 | `src-tauri/src/titlebar.rs` | the window's own title bar: the three buttons, dragging, the Snap Layouts flyout (`src/titlebar.js` builds the bar) |
 | `src/` | vanilla HTML/CSS/JS UI (`index.html` = DSP, `soundboard.html` = panel) |
 | `src/i18n.js` | the translation runtime both windows import: `t` / `tn` / `tOptional`, `data-i18n*` markup, the live switch |
@@ -423,8 +483,10 @@ which is enough because a key is always a plain string.
 * The bar **is** the title bar: `decorations: false` in both configs, so the Windows
   caption is gone and `.topbar` carries the `−` / `□` / `✕` buttons at its right
   edge, dragging and a double click to maximize (`src/titlebar.js` draws them,
-  `src-tauri/src/titlebar.rs` does the work). Minimizing takes the same road the
-  native button did - `window_fade::hide`, i.e. the fade into the tray - and
+  `src-tauri/src/titlebar.rs` does the work). The two of them that leave the screen
+  do it differently, like a normal Windows app: `−` is the ordinary minimize - the
+  window waits in the taskbar and in Alt+Tab until it is picked there - while `✕`
+  fades the window into the tray, where the app keeps running (`window_fade.rs`).
   `shadow: true` keeps the DWM shadow and the resize border, so the window still
   resizes and snaps like a decorated one. Hovering `□` opens the Windows 11 Snap
   Layouts flyout; the page has no native button to hang it on, so `titlebar.rs`
@@ -432,9 +494,11 @@ which is enough because a key is always a plain string.
   combination for itself.
 * One sticky bar holds the transport (`Start` / `Stop`), the pipeline status and
   the device refresh, so the controls stay reachable while a card scrolls away.
-* **Audio routing** - microphone, monitor with the *Hear myself* switch (and, while
-  it is on, the monitor volume: 0-150 %, headphones only - the cable keeps its own
-  level), the virtual output for Discord/OBS, and the buffer size. Every slider fills
+* **Audio routing** - microphone, monitor with the *Hear myself* switch (off until it
+  is switched on; while it is on, the monitor volume: 0-150 %, headphones only - the
+  cable keeps its own level, and a hint appears when that monitor is the default
+  playback device, because a Discord screen share records it), the virtual output for
+  Discord/OBS, and the buffer size. Every slider fills
   behind the thumb in the accent colour (`--slider`, itself a picker in the gear
   popup), the same look the effect knobs use - `sliders.js` paints the percentage
   into a custom property, because CSS cannot read a range input's value.
@@ -459,8 +523,10 @@ which is enough because a key is always a plain string.
   back. Slots are numbered `#1`..`#10` like the plugin rack, can be dragged onto
   each other (or moved with `Alt`+`↑`/`↓`), and the whole rack comes back on the
   next start - the switch does not, the card always starts off. The effects are
-  pitch shift, two noise reducers (RNNoise and DeepFilterNet3), noise gate,
-  limiter, tone/EQ, ring mod, echo and reverb; the row shows the current values
+  **gain** (a plain level control, the first thing to try when the microphone is
+  too quiet: `-24..+24 dB`, `+6 dB` by default), pitch shift, two noise reducers
+  (RNNoise and DeepFilterNet3), noise gate, limiter, tone/EQ, ring mod, echo and
+  reverb; the row shows the current values
   and the header the number of effects and the latency they add. An effect that
   needs a specific sample rate (DeepFilterNet3 only works at 48 kHz) says so in
   its row and in its window instead of silently doing nothing.
@@ -493,8 +559,10 @@ which is enough because a key is always a plain string.
   effects they used to be, in the order the old pipeline ran them.
 * The right column carries live latency, xrun, rate and sink statistics, the
   cable level and the CPU/RAM of both processes.
-* **Tray** - closing or minimizing the window only hides it: the app, and with it
-  the audio pipeline, keeps running. The tray icon brings it back a click away: its
+* **Tray** - closing the window only hides it: the app, and with it
+  the audio pipeline, keeps running. Minimizing is Windows' own minimize instead, so
+  the window simply waits in the taskbar (and in Alt+Tab) and comes back untouched.
+  The tray icon brings a hidden window back a click away: its
   menu is the two halves of the product plus the way out - `DSP` (this window; a
   double click on the icon does the same), `Soundboard` (the panel: started if it is
   not up, then brought forward, and this window steps aside exactly as the tab
@@ -511,17 +579,18 @@ which is enough because a key is always a plain string.
   its own windows, which makes Chromium log
   `Failed to unregister class Chrome_WidgetWin_0` (Win32 error 1412,
   `ERROR_CLASS_HAS_WINDOWS`).
-  Both ways out are animated, and by the same fade: `window_fade.rs` asks the page to
-  fade itself out (`window-hide`) and hides the window 190 ms later, while
-  `window_hook.rs` swallows `WM_SYSCOMMAND`/`SC_MINIMIZE` so minimizing does not
-  let Windows yank the window off the screen first (Tao only reports a minimize
-  once it has already happened, which is why a native minimize cannot be
-  animated). `window-show` fades the content back in when the tray restores it;
-  the window background lives on `<html>`, so the fade never flashes white.
+  Hiding to the tray is animated: `window_fade.rs` asks the page to
+  fade itself out (`window-hide`) and hides the window 190 ms later, and
+  `window-show` fades the content back in when the tray restores it; the window
+  background lives on `<html>`, so the fade never flashes white. A restored window
+  is un-minimized first, so a window that was minimized before being closed still
+  comes back the right way.
   The **panel hides the same way**, although its process has no tray icon: it
-  includes those same two files, so its close button and its minimize button run
-  the same fade (also ~190 ms, also no white flash), and the `Soundboard` entry in
-  the tray - or the panel's own `DSP` tab coming back - fades it in. Hiding it
+  includes the same animation file, so its close button runs the same fade (also
+  ~190 ms, also no white flash), and the `Soundboard` entry in
+  the tray - or the panel's own `DSP` tab coming back - fades it in. Its minimize
+  button minimizes into the taskbar like the DSP window's, and neither event fires,
+  so nothing has to be un-faded when the user restores it. Hiding the panel
   never stops the audio: the cable stream and the hotkeys keep running.
 
 ## Running it (and picking an optimization level)
@@ -818,8 +887,22 @@ is the only integrity check - compare it with a second source when you can.
   heads) and adds roughly half a window of latency (~21 ms) while it is in the
   chain; **noise reduction** adds one 480-sample frame (RNNoise) or 1440 samples
   (DeepFilterNet3, 30 ms). All of them report their share through `dsp_status`,
-  and the latency in the side panel includes it. Tone, gate, limiter, ring mod,
-  echo and reverb are delay free (the echo's dry path is untouched).
+  and the latency in the side panel includes it. Gain, tone, gate, limiter, ring
+  mod, echo and reverb are delay free (the echo's dry path is untouched).
+* **Gain** is a multiply, not a compressor: it lifts the voice that reaches the
+  monitor *and* the virtual cable, which is what a microphone that is simply too
+  quiet needs (`+6 dB` is "twice as loud"; a `+24 dB` boost into a loud voice
+  still wants a Limiter after it). The factor is ramped over 20 ms
+  (`SMOOTHING_SECONDS` in `audio/gain.rs`), so dragging the slider does not zipper,
+  0 dB is a bit-exact bypass, and a slot restored from a preset starts *at* its
+  stored value instead of gliding to it (`DspChain::install` resets a freshly built
+  effect). No crate is involved: `dB -> linear` is `10^(dB/20)`. The ramp is a
+  straight line rather than an exponential approach because `f32` never quite
+  arrives with the latter (the step drops below one ULP and the value stalls a hair
+  short of the target, which would leave "0 dB" multiplying by 0.9999 forever).
+  The panel's **Mic gain** slider uses the very same `Ramp` - the file is compiled
+  into both binaries (`#[path]` in `soundboard/mod.rs`), so the two windows cannot
+  drift apart.
 * **DeepFilterNet3** (`dfn3_rs`, pinned to an exact version in `Cargo.toml`) is pure Rust with the
   model compiled in (+5.3 MB to the binaries) and is a second, stronger denoiser
   next to RNNoise; it needs a 48 kHz pipeline and at any other rate passes the

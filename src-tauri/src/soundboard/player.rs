@@ -32,7 +32,15 @@ use cpal::{
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::channels::{self, InputChannelMode};
+use super::gain::Ramp;
 use super::rt;
+
+/// Range of the panel's microphone trim ("Mic gain"), in dB.
+///
+/// The same range the DSP chain's `Gain` effect offers, so the two windows can be
+/// set to the same number instead of each having its own idea of "loud enough".
+pub const MIC_BOOST_MIN_DB: f32 = -24.0;
+pub const MIC_BOOST_MAX_DB: f32 = 24.0;
 
 /// Ids the mixer accepts. The panel assigns one id per file; a folder with more
 /// than this is truncated by the scanner.
@@ -90,6 +98,9 @@ pub enum Command {
     SetMonitor(f32),
     /// Microphone level for the passthrough feed (0.0 ..= 2.0).
     SetMic(f32),
+    /// Microphone trim in dB (the panel's "Mic gain"), clamped to
+    /// [`MIC_BOOST_MIN_DB`]..=[`MIC_BOOST_MAX_DB`] and ramped by the mixer.
+    SetMicBoost(f32),
     /// Emit the measurement tone; its first sample timestamps itself.
     Probe,
 }
@@ -262,6 +273,12 @@ struct Mixer {
     mic: Option<MicFeed>,
     /// Level applied to the passthrough feed.
     mic_gain: f32,
+    /// The trim from the "Mic gain" slider, ramped sample by sample - the same
+    /// algorithm (and the same file) the DSP chain's `Gain` effect uses.
+    mic_boost: Ramp,
+    /// Sample rate of this stream: the ramp step is per sample, the coefficient is
+    /// worked out once per block.
+    sample_rate: f32,
     active: Arc<AtomicU32>,
 }
 
@@ -291,6 +308,8 @@ impl Mixer {
             tone_pending: false,
             mic: None,
             mic_gain: 1.0,
+            mic_boost: Ramp::from_db(0.0),
+            sample_rate: (rate as f32).max(1.0),
             active,
         }
     }
@@ -366,6 +385,10 @@ impl Mixer {
             Command::SetMaster(value) => self.master = value.clamp(0.0, 2.0),
             Command::SetMonitor(value) => self.monitor_gain = value.clamp(0.0, 2.0),
             Command::SetMic(value) => self.mic_gain = value.clamp(0.0, 2.0),
+            Command::SetMicBoost(db) => {
+                self.mic_boost
+                    .set_db(db.clamp(MIC_BOOST_MIN_DB, MIC_BOOST_MAX_DB), self.sample_rate);
+            }
             Command::Probe => {
                 if let Some(probe) = self.probe.as_ref() {
                     probe.arm();
@@ -494,6 +517,10 @@ impl Mixer {
             MixerRole::Monitor => self.monitor_gain,
         };
         let gain = self.mic_gain * monitor_trim;
+        // The trim from the "Mic gain" slider, advanced from a local copy: the loop
+        // below already borrows `self.mic` mutably, and the result is written back
+        // once the block is done.
+        let mut boost = self.mic_boost;
         let Some(feed) = self.mic.as_mut() else {
             return;
         };
@@ -544,16 +571,41 @@ impl Mixer {
             feed.slips.fetch_add(drop as u32, Ordering::Relaxed);
         }
 
+        // A slider nobody is touching - by far the common case - is one exact factor
+        // for the whole block; a moving one is a per-sample ramp (`audio/gain.rs`,
+        // the same ramp the DSP chain's `Gain` effect uses). At 0 dB the constant is
+        // exactly `1.0`, so the voice goes through untouched.
+        let constant = if boost.settled() {
+            boost.settle();
+            Some(gain * boost.current())
+        } else {
+            None
+        };
         for frame in 0..frames {
-            let left = feed.scratch[frame * 2] * gain;
-            let right = feed.scratch[frame * 2 + 1] * gain;
-            if channels == 1 {
-                data[frame] += (left + right) * 0.5;
-            } else {
-                let base = frame * channels;
-                data[base] += left;
-                data[base + 1] += right;
-            }
+            let frame_gain = match constant {
+                Some(constant) => constant,
+                None => gain * boost.advance(),
+            };
+            Self::add_mic_frame(data, channels, frame, &feed.scratch, frame_gain);
+        }
+        self.mic_boost = boost;
+    }
+
+    /// Adds one frame of the microphone feed to the block, scaled by `gain`.
+    ///
+    /// A separate function because the two branches of the trim - constant and
+    /// ramping - must write the block in exactly the same way; the mono fold is what
+    /// goes wrong when two copies of this drift apart.
+    #[inline]
+    fn add_mic_frame(data: &mut [f32], channels: usize, frame: usize, scratch: &[f32], gain: f32) {
+        let left = scratch[frame * 2] * gain;
+        let right = scratch[frame * 2 + 1] * gain;
+        if channels == 1 {
+            data[frame] += (left + right) * 0.5;
+        } else {
+            let base = frame * channels;
+            data[base] += left;
+            data[base + 1] += right;
         }
     }
 }
@@ -794,6 +846,12 @@ impl Player {
     /// Live level of the passthrough feed (no re-open needed).
     pub fn set_mic_gain(&mut self, value: f32) {
         let _ = self.send(Command::SetMic(value));
+    }
+
+    /// Live trim of the passthrough feed, in dB - the same knob the DSP chain's
+    /// `Gain` effect offers, for a microphone that is too quiet.
+    pub fn set_mic_boost(&mut self, db: f32) {
+        let _ = self.send(Command::SetMicBoost(db));
     }
 
     pub fn cable_info(&self) -> &StreamInfo {
@@ -1560,6 +1618,98 @@ mod tests {
         mixer.render(&mut block, 2);
         assert!(block.iter().all(|sample| *sample == 0.0));
         assert_eq!(xruns.load(Ordering::Relaxed), 2);
+    }
+
+    /// The "Mic gain" trim: +12 dB is a factor of ~4 on the voice that reaches the
+    /// cable, applied as a ramp, and 0 dB (the default) is bit-exact.
+    #[test]
+    fn mic_boost_scales_the_passthrough() {
+        let quiet = 0.05f32;
+        let active = Arc::new(AtomicU32::new(0));
+        let xruns = Arc::new(AtomicU32::new(0));
+        let slips = Arc::new(AtomicU32::new(0));
+        let (mut tx, rx) = RingBuffer::<f32>::new(8192);
+        let mut mixer = Mixer::new(48_000, MixerRole::Cable, None, None, active);
+        mixer.attach_mic(rx, 480, Arc::clone(&xruns), Arc::clone(&slips));
+
+        // Prime the feed: the target is one period, so this is enough to pass audio.
+        let _ = tx.push_partial_slice(&vec![quiet; 480 * 4]);
+
+        // 0 dB - a fresh install, and every file written before the trim existed -
+        // must be bit-exact, not "very close".
+        let mut block = vec![0.0f32; 240 * 2];
+        mixer.render(&mut block, 2);
+        assert!(
+            block.iter().all(|sample| (*sample - quiet).abs() < 1e-6),
+            "0 dB coloured the voice"
+        );
+
+        // +12 dB: the first block is still near the old level (the ramp), and after
+        // ~100 ms it is four times as loud. The middle of the block is the sample
+        // under test: the first frames may carry the drift correction's fade-in.
+        mixer.apply(Command::SetMicBoost(12.0));
+        let mut last = vec![0.0f32; 240 * 2];
+        let top_up = vec![quiet; 240 * 2];
+        let middle = 120 * 2;
+        let _ = tx.push_partial_slice(&top_up);
+        mixer.render(&mut last, 2);
+        assert!(
+            last[middle] > quiet * 1.1 && last[middle] < quiet * 2.0,
+            "the boost did not ramp ({} of the way to 4x)",
+            last[middle] / quiet
+        );
+        for _ in 0..20 {
+            let _ = tx.push_partial_slice(&top_up);
+            mixer.render(&mut last, 2);
+        }
+        let expected = quiet * 3.9810; // 10^(12/20)
+        assert!(
+            (last[middle] - expected).abs() < expected * 0.03,
+            "+12 dB gave {} instead of {expected}",
+            last[middle]
+        );
+
+        // The range is the DSP chain's, so a silly number cannot blow the cable up:
+        // +100 dB lands on +24 dB (15.85x), not on 100000x.
+        mixer.apply(Command::SetMicBoost(100.0));
+        for _ in 0..20 {
+            let _ = tx.push_partial_slice(&top_up);
+            mixer.render(&mut last, 2);
+        }
+        let ceiling = quiet * 15.8489; // 10^(24/20)
+        assert!(
+            (last[middle] - ceiling).abs() < ceiling * 0.03,
+            "+100 dB was not clamped to +24 dB: {}",
+            last[middle]
+        );
+    }
+
+    /// The mono fold has to see the trim too: a mono cable endpoint gets the same
+    /// voice, not the un-boosted average.
+    #[test]
+    fn mic_boost_reaches_a_mono_endpoint() {
+        let active = Arc::new(AtomicU32::new(0));
+        let xruns = Arc::new(AtomicU32::new(0));
+        let slips = Arc::new(AtomicU32::new(0));
+        let (mut tx, rx) = RingBuffer::<f32>::new(8192);
+        let mut mixer = Mixer::new(48_000, MixerRole::Cable, None, None, active);
+        mixer.attach_mic(rx, 480, Arc::clone(&xruns), Arc::clone(&slips));
+        mixer.apply(Command::SetMicBoost(6.0));
+
+        // Both channels at 0.1: the mono fold averages them, the trim doubles that.
+        let mut block = vec![0.0f32; 240];
+        let top_up = vec![0.1f32; 240 * 2];
+        let _ = tx.push_partial_slice(&vec![0.1f32; 480 * 4]);
+        // The ramp takes 20 ms; run until it has arrived.
+        for _ in 0..20 {
+            let _ = tx.push_partial_slice(&top_up);
+            mixer.render(&mut block, 1);
+        }
+        assert!(
+            (block[120] - 0.1 * 1.9953).abs() < 0.01,
+            "the mono fold missed the trim: {}",
+            block[120]
+        );
     }
 
     /// A microphone that runs ahead of the cable is trimmed back to the target -

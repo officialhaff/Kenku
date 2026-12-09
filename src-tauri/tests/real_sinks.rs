@@ -219,12 +219,20 @@ fn muting_the_monitor_keeps_the_virtual_output_alive() {
     engine
         .start(&fx.input, Some(&fx.monitor), Some(&fx.cable), 256, InputChannelMode::Stereo)
         .expect("start with a monitor and a cable");
-    sleep(Duration::from_millis(800));
-
+    // Monitoring is off until the window's switch turns it on (a monitor on the
+    // default playback device is what a Discord screen share records), so the test
+    // enables it explicitly instead of relying on the startup state.
+    assert!(
+        !engine.audio_stats().monitor_enabled,
+        "monitoring starts off"
+    );
+    engine.set_monitor(true).expect("unmute the monitor");
     assert!(
         engine.audio_stats().monitor_enabled,
-        "monitoring starts enabled"
+        "the engine must report the enabled state"
     );
+    sleep(Duration::from_millis(800));
+
     let before = loudest_cable_peak(&engine, 3);
 
     engine.set_monitor(false).expect("mute the monitor");

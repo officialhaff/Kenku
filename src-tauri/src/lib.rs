@@ -4,7 +4,6 @@ pub mod routing;
 pub mod titlebar;
 pub mod tray;
 pub mod window_fade;
-pub mod window_hook;
 pub mod app_settings;
 pub mod autostart;
 pub mod hotkey_text;
@@ -264,17 +263,11 @@ pub fn run() {
             }),
         })
         .setup(|app| {
-            match tray::setup(app) {
-                // Windows minimizes before Tao tells us about it, so the command
-                // has to be intercepted for the window to fade out instead.
-                Ok(()) => {
-                    if let Err(err) = window_hook::install(app.handle()) {
-                        eprintln!("minimize hook unavailable: {err}");
-                    }
-                }
-                // Without a tray icon a hidden window could never be brought
-                // back, so `tray_ready` keeps the window closing normally.
-                Err(err) => eprintln!("tray icon unavailable: {err}"),
+            // The tray is what makes closing the window a "hide" instead of a quit,
+            // and `tray_ready` keeps the close button closing normally when the icon
+            // could not be created (a hidden window would be lost).
+            if let Err(err) = tray::setup(app) {
+                eprintln!("tray icon unavailable: {err}");
             }
 
             // The panel's "DSP" tab fires this; bringing the window back is the
@@ -328,6 +321,10 @@ pub fn run() {
             // Closing the window only hides it: the app keeps running in the
             // tray, and the audio pipeline with it. The page fades itself out
             // first, so the window does not just disappear.
+            //
+            // Minimizing is deliberately *not* handled here: it is Windows' own
+            // minimize, so the window waits in the taskbar (and in Alt+Tab) until
+            // the user brings it back - only `close` means the tray.
             WindowEvent::CloseRequested { api, .. } => {
                 let quitting = window
                     .app_handle()
@@ -338,18 +335,6 @@ pub fn run() {
                     api.prevent_close();
                     window_fade::hide(window);
                 }
-            }
-            // Windows reports a 0x0 client area while the window is minimized.
-            // That is the moment to drop it from the taskbar; the tray icon
-            // stays. Windows has already played its own minimize animation, so
-            // the window goes at once - but the page keeps its faded-out state
-            // and the tray fades it back in.
-            WindowEvent::Resized(size)
-                if size.width == 0
-                    && size.height == 0
-                    && window.is_visible().unwrap_or(true) =>
-            {
-                window_fade::hide_now(window);
             }
             _ => {}
         })
@@ -393,6 +378,7 @@ pub fn run() {
             save_routing,
             app_settings::app_settings_snapshot,
             app_settings::set_app_appearance,
+            app_settings::reset_app_appearance,
             app_settings::set_app_language,
             app_settings::set_app_autostart,
             app_settings::save_app_preset,

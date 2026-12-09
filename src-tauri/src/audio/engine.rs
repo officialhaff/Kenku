@@ -332,7 +332,12 @@ impl AudioEngine {
             }),
             vst: Arc::new(HostManager::new()),
             stats: Arc::new(EngineStats::default()),
-            monitor: Arc::new(AtomicBool::new(true)),
+            // Off until something turns it on: the monitor plays on the default
+            // playback device, which is exactly the endpoint a Discord screen share
+            // records, and hearing yourself during a call is rarely wanted. The
+            // window's "Hear myself" switch (remembered in its preferences) is the
+            // one that sets it.
+            monitor: Arc::new(AtomicBool::new(false)),
             // 1.0: the monitor used to have no level control at all, so this keeps
             // the sound of a session that never touched the slider.
             monitor_gain: Arc::new(AtomicU32::new(1.0f32.to_bits())),

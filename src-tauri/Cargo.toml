@@ -1,6 +1,6 @@
 [package]
 name = "kenku"
-version = "2.2.0"
+version = "2.3.0"
 description = "Real-time voice changer: microphone -> built-in DSP -> VST2 plugins -> monitor or a virtual cable"
 authors = ["Haff"]
 license = "MIT OR Apache-2.0"

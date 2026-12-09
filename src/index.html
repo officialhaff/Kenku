@@ -134,11 +134,11 @@
 
           <div class="monitor-switch" id="monitor-switch">
             <label class="switch">
-              <input type="checkbox" id="monitor-enabled" checked />
+              <input type="checkbox" id="monitor-enabled" />
               <span class="switch-track"></span>
               <span class="switch-label" data-i18n="monitor.hearMyself">Hear myself</span>
             </label>
-            <span class="value" id="monitor-value" data-i18n="common.on">on</span>
+            <span class="value" id="monitor-value" data-i18n="common.off">off</span>
           </div>
 
           <!-- The level of "hear myself": it scales the headphones only, so the
@@ -162,6 +162,15 @@
               data-i18n-aria-label="monitor.volumeAria"
             />
           </div>
+
+          <!-- Shown by `syncMonitorDefaultWarning` (`src/main.js`) while the monitor
+               really plays on the default playback device: that is the endpoint a
+               Discord screen share records, so the stream would carry it too. -->
+          <p class="field-hint warn" id="monitor-default-hint" hidden data-i18n="monitor.defaultDeviceHint">
+            This is your default playback device - a Discord screen share records it, so
+            the others would hear this too. Pick another device, or keep the monitor off
+            while sharing.
+          </p>
 
           <label class="field">
             <span class="field-label" data-i18n="routing.cable">

@@ -34,13 +34,11 @@ mod autostart;
 mod routing;
 #[path = "../soundboard/mod.rs"]
 mod soundboard;
-// The close/minimize animation and the Win32 subclass that makes minimizing fade
-// instead of jumping to the taskbar: the same files the DSP window uses, so the two
-// tabs hide identically.
+// The close animation (fade into the tray): the same file the DSP window uses, so
+// the two tabs hide identically. Minimizing needs no hook any more - it is Windows'
+// own minimize and leaves the panel in the taskbar.
 #[path = "../window_fade.rs"]
 mod window_fade;
-#[path = "../window_hook.rs"]
-mod window_hook;
 // The window's own title bar (`src/titlebar.rs`): the same file `lib.rs` uses,
 // because both windows run the same bar.
 #[path = "../titlebar.rs"]
@@ -173,6 +171,49 @@ fn add_sounds(app: tauri::AppHandle, paths: Vec<String>) -> LibraryUpdate {
     update(&app, sounds)
 }
 
+/// Files **and folders** dropped onto the panel from Explorer.
+///
+/// A drop is the same thing as `Browse…` for a file and as `Add folder` for a
+/// directory, so one gesture covers both: a dropped folder is scanned (and becomes
+/// the remembered folder), the files next to it are added, and the answer is the
+/// whole library exactly as `add_sounds` returns it.
+///
+/// The paths come from Tauri's own drop handler (`dragDropEnabled` in
+/// `soundboard/tauri.conf.json`), which is the only way a web page learns a real
+/// path on Windows - an HTML5 `drop` event carries `File` objects without one.
+///
+/// Walks the folders off the IPC thread, exactly like `scan_folder`: dropping a
+/// folder with a few thousand files must not freeze the panel.
+#[tauri::command]
+async fn drop_sounds(app: tauri::AppHandle, paths: Vec<String>) -> LibraryUpdate {
+    let handle = app.clone();
+    let walked = tauri::async_runtime::spawn_blocking(move || {
+        let soundboard = app.state::<Soundboard>();
+        let mut files: Vec<String> = Vec::new();
+        for path in paths {
+            // A folder the scan refuses (a network share, a system folder) must not
+            // swallow the rest of the drop: it is logged and skipped.
+            if std::path::Path::new(&path).is_dir() {
+                if let Err(err) = soundboard.scan(&path) {
+                    eprintln!("[soundboard] dropped folder '{path}': {err}");
+                }
+            } else {
+                files.push(path);
+            }
+        }
+        // Always called, even with nothing left: it persists the folder a drop may
+        // have set.
+        soundboard.add_sounds(files);
+    })
+    .await;
+    if let Err(err) = walked {
+        eprintln!("[soundboard] drop: {err}");
+    }
+    // Answer with the library as it is now, so a failed scan can never look like an
+    // empty library in the grid.
+    update(&handle, handle.state::<Soundboard>().entries())
+}
+
 /// Detaches one sound from the library.
 #[tauri::command]
 fn remove_sound(app: tauri::AppHandle, id: u32) -> Result<LibraryUpdate, String> {
@@ -267,6 +308,13 @@ fn set_mic_channels(state: State<'_, Soundboard>, value: String) -> Result<(), S
 #[tauri::command]
 fn set_mic_gain(state: State<'_, Soundboard>, value: f32) {
     state.set_mic_gain(value)
+}
+
+/// Microphone trim in dB ("Mic gain"): the DSP chain's `Gain` algorithm, applied to
+/// the panel's own passthrough - up to +24 dB, ramped, live.
+#[tauri::command]
+fn set_mic_boost(state: State<'_, Soundboard>, value: f32) {
+    state.set_mic_boost(value)
 }
 
 #[tauri::command]
@@ -385,11 +433,9 @@ fn main() {
                 // from the hide animation, and `window-show` brings it back.
                 let shown = window.clone();
                 ipc::listen(ipc::SHOW_SOUNDBOARD, move || window_fade::show(&shown));
-                // Minimizing must fade out and hide, not jump to the taskbar -
-                // Windows would minimize before Tauri could animate otherwise.
-                if let Err(err) = window_hook::install(app.handle()) {
-                    eprintln!("[soundboard] minimize hook unavailable: {err}");
-                }
+                // No minimize hook: the minimize button is a real minimize now, so
+                // the panel waits in the taskbar until the user brings it back (or
+                // until the DSP window's tab does).
             }
             Ok(())
         })
@@ -401,11 +447,13 @@ fn main() {
             pick_folder,
             pick_sounds,
             add_sounds,
+            drop_sounds,
             remove_sound,
             set_hotkey,
             scan_folder,
             app_settings::app_settings_snapshot,
             app_settings::set_app_appearance,
+            app_settings::reset_app_appearance,
             app_settings::set_app_language,
             app_settings::set_app_autostart,
             app_settings::save_app_preset,
@@ -422,6 +470,7 @@ fn main() {
             set_mic,
             set_mic_channels,
             set_mic_gain,
+            set_mic_boost,
             stop_all,
             play_track,
             toggle_track,
@@ -444,21 +493,12 @@ fn main() {
                 // once) and the DSP window's tab - or the tray's `Soundboard` entry -
                 // is what brings the panel back. The process itself lives in
                 // `kenku.exe`'s job object, so nothing is left behind on quit.
+                //
+                // Minimizing is not intercepted: it is Windows' own minimize, so the
+                // panel waits in the taskbar (and in Alt+Tab) like any other window.
                 tauri::WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     window_fade::hide(window);
-                }
-                // Windows reports a 0x0 client area while the window is minimized.
-                // With the hook in place this rarely fires, but if the subclass
-                // could not be installed it is the fallback: drop the window right
-                // away (Windows already played its own animation) and leave the page
-                // faded out, so the next show fades in.
-                tauri::WindowEvent::Resized(size)
-                    if size.width == 0
-                        && size.height == 0
-                        && window.is_visible().unwrap_or(true) =>
-                {
-                    window_fade::hide_now(window);
                 }
                 _ => {}
             }

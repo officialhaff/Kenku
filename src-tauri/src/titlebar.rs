@@ -9,12 +9,12 @@
 //!
 //! Two details are deliberate:
 //!
-//! * Minimizing calls [`crate::window_fade::hide`], not `Window::minimize`. Windows
-//!   minimizes a window before Tauri could animate, which is why `window_hook.rs`
-//!   swallows the native `SC_MINIMIZE` (Win+Down, the taskbar menu) and fades
-//!   instead. A button must take the same road, or minimizing it would drop the
-//!   window into the taskbar while every other way of minimizing hides it in the
-//!   tray.
+//! * **Minimize and close do different things.** `minimize` is Windows' own
+//!   minimize: the window waits in the taskbar (and in Alt+Tab) and comes back when
+//!   the user picks it there. `close` fades the window out and hides it in the tray,
+//!   where the application - and the audio pipeline with it - keeps running. The
+//!   native caption of a normal window behaves the same way, so there is no Win32
+//!   subclass intercepting `SC_MINIMIZE` any more.
 //! * Snap Layouts hang off `Win+Z`, which the panel can no longer bind
 //!   (`hotkey_text.rs` reserves it). The flyout only exists for the *native*
 //!   maximize button, so a button drawn by the page has to ask for it, and the only
@@ -39,11 +39,18 @@ fn now_ms() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u64
 }
 
-/// Minimize = fade the page out and hide the window in the tray: exactly what the
-/// close button and the window procedure do.
+/// Minimize = Windows' own minimize.
+///
+/// The window keeps its taskbar button and stays in Alt+Tab, which is the whole
+/// point of the two buttons doing different things: `close` is the one that hides
+/// the app in the tray. Restoring is therefore Windows' job as well - none of the
+/// page's fade classes are touched here, so the window comes back exactly as it
+/// went down.
 #[tauri::command]
 pub fn window_minimize(window: Window) {
-    crate::window_fade::hide(&window);
+    if let Err(err) = window.minimize() {
+        eprintln!("[titlebar] minimize: {err}");
+    }
 }
 
 /// Close = whatever the window's `CloseRequested` handler decides. Both windows

@@ -2,10 +2,12 @@
 //!
 //! The soundboard is a **separate process**, so "which cable / which monitor"
 //! cannot live only in the DSP window's `localStorage` any more: that window
-//! writes this file whenever the routing changes, and the soundboard reads it
-//! when it starts and whenever it is shown. That one-way copy is the whole
-//! contract between the two programs - everything else (volumes, hotkeys,
-//! library) belongs to the soundboard.
+//! writes this file whenever the routing changes, and the soundboard reads it when
+//! it starts - but only to *seed* a panel that has never picked its own devices.
+//! After that the panel's own `soundboard.json` is the truth, so the two windows can
+//! be pointed at different cables and neither one hides the other's choice. That
+//! one-way copy is the whole contract between the two programs - everything else
+//! (volumes, hotkeys, library) belongs to the soundboard.
 //!
 //! The module is dependency-free apart from `serde` on purpose: both binaries
 //! include the very same file through `#[path]`, so they can never disagree
@@ -21,8 +23,8 @@ pub struct Routing {
     /// Local monitor (headphones / speakers). The soundboard plays sounds there
     /// only if the user asks for it.
     pub monitor: String,
-    /// Virtual cable the processed voice is written to - and the device the
-    /// soundboard sends its sounds to.
+    /// Virtual cable the processed voice is written to - and the output a sound
+    /// panel that has never picked its own one starts on.
     pub cable: String,
     /// "Hear myself". The soundboard deliberately ignores it: it has its own
     /// monitor switch, otherwise muting the voice would also silence the sounds.

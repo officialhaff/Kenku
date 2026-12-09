@@ -78,6 +78,7 @@ const micTestEnabledEl = document.querySelector("#mic-test-enabled");
 const monitorSwitch = document.querySelector("#monitor-switch");
 const monitorEnabled = document.querySelector("#monitor-enabled");
 const monitorValue = document.querySelector("#monitor-value");
+const monitorDefaultHint = document.querySelector("#monitor-default-hint");
 const monitorGainRow = document.querySelector("#monitor-gain-row");
 const monitorGain = document.querySelector("#monitor-gain");
 const monitorGainValue = document.querySelector("#monitor-gain-value");
@@ -175,6 +176,9 @@ function renderSelect(select, devices, emptyLabel) {
       (device.channels > 0 ? t("device.channelsSuffix", { channels: device.channels }) : "");
     option.title = deviceDetails(device);
     option.dataset.channels = String(device.channels ?? 0);
+    // "This is the device Windows plays everything on" - the monitor warning needs
+    // it, and it survives a re-render of the list.
+    option.dataset.default = device.is_default ? "1" : "0";
     select.appendChild(option);
   }
   if ([...select.options].some((option) => option.value === previous)) {
@@ -270,10 +274,21 @@ tabSoundboard.addEventListener("click", async () => {
 // --- Local monitoring ("hear myself") --------------------------------------
 //
 // Hearing yourself is useful while tuning the voice, but during a call it only
-// gets in the way (and with speakers it feeds back into the microphone). The
-// switch is live: the Rust side keeps the monitor stream open and writes silence
+// gets in the way (and with speakers it feeds back into the microphone). It also
+// starts **off**: the monitor plays on the default playback device, and that is
+// exactly the endpoint a Discord screen share records.
+//
+// The switch is live: the Rust side keeps the monitor stream open and writes silence
 // into it, so the virtual output - and therefore Discord - is not affected at
 // all and toggling back on is instant.
+
+/// Shows the hint that explains the screen-share consequence: a monitor on the
+/// *default* playback device is what a Discord screen share puts into the stream.
+/// Only while it is really playing - with the switch off there is nothing to hear.
+function syncMonitorDefaultWarning(hasDevice, enabled) {
+  const option = monitorSelect.selectedOptions[0];
+  monitorDefaultHint.hidden = !(hasDevice && enabled && option?.dataset.default === "1");
+}
 
 function renderMonitorLabel(hasDevice, enabled) {
   monitorValue.textContent = !hasDevice
@@ -290,6 +305,7 @@ function renderMonitorLabel(hasDevice, enabled) {
     : enabled
       ? t("monitor.onTitle")
       : t("monitor.offTitle");
+  syncMonitorDefaultWarning(hasDevice, enabled);
 }
 
 function applyMonitor(send = true) {
@@ -651,8 +667,8 @@ async function runMicPreview() {
 // The tray icon and its menu live in Rust (`src-tauri/src/tray.rs`): `DSP` and
 // `Soundboard` bring a window up, `Закрыть приложение` really quits. The transport
 // deliberately has no tray entries - it needs the device pickers next to it, so it
-// stays in the window. Closing or minimizing only hides the window; quitting is a
-// menu entry.
+// stays in the window. Closing hides the window in the tray; minimizing is Windows'
+// own minimize, so the window just waits in the taskbar. Quitting is a menu entry.
 
 // --- Window show/hide animation ---------------------------------------------
 //
@@ -684,13 +700,16 @@ async function loadWindowAnimationListeners() {
   }
 }
 
-// Locking the screen or a session switch hides the page without going through
-// the tray: the microphone must be released there too.
+// Locking the screen, a session switch - or a plain minimize, which is Windows'
+// own now - hides the page without going through the tray: the microphone must be
+// released there too. The reverse matters just as much: a window restored from the
+// taskbar (or Alt+Tab) fires no `window-show`, only this event, so the flag has to
+// be cleared here or the mic test would stay off after every minimize.
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState !== "visible" && !windowHidden) {
-    windowHidden = true;
-    syncMicPreview();
-  }
+  const hidden = document.visibilityState !== "visible";
+  if (hidden === windowHidden) return;
+  windowHidden = hidden;
+  syncMicPreview();
 });
 
 // --- Built-in DSP effects ---------------------------------------------------
@@ -2170,9 +2189,11 @@ async function init() {
   // the level independently of the once-a-second stats refresh.
   requestAnimationFrame(drawMicMeter);
   // Restore "hear myself" before the devices are rendered: `refreshDevices`
-  // pushes the value to the engine.
+  // pushes the value to the engine. Off unless the user left it on - the monitor
+  // plays on the default playback device, which a Discord screen share records, so
+  // it is opt-in rather than something to discover after the first stream.
   const prefs = loadPrefs();
-  monitorEnabled.checked = prefs.monitorOn !== false;
+  monitorEnabled.checked = prefs.monitorOn === true;
   // The level belongs to the headphone path only: it starts from the saved value and
   // is pushed to the engine before the first block plays.
   if (prefs.monitorGain != null) {
@@ -2192,6 +2213,10 @@ async function init() {
     resetMicMeter();
   }
   await refreshDevices();
+  // Mirror the enumerated routing into `routing.json` right away: the sound panel
+  // seeds its own device choice from that file, and until now it was only written
+  // when the user touched a picker - a fresh install left it missing.
+  savePrefs();
   // The built-in rack comes back from local storage, but the master switch
   // always starts off - the card is off by default, every time.
   await restoreDspRack();

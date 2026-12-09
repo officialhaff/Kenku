@@ -4,8 +4,11 @@
 //! (`window-hide`), the window is hidden a moment later, and `window-show` fades it
 //! back in. The fade lives here rather than in `tray.rs` because only one of the two
 //! processes owns a tray icon, while *both* have to behave identically: the panel
-//! and the DSP window are two tabs of one product, so closing or minimizing either
-//! of them has to look the same.
+//! and the DSP window are two tabs of one product, so closing either of them has to
+//! look the same.
+//!
+//! Minimizing is **not** part of this: that is Windows' own minimize, the window
+//! waits in the taskbar and comes back without any fade (see `titlebar.rs`).
 //!
 //! The first show is the other half of the job. Both windows are created hidden
 //! (`visible: false` in their configs) *and* un-maximized, because tao shows a window
@@ -54,14 +57,6 @@ pub fn hide(window: &tauri::Window) {
         std::thread::sleep(HIDE_ANIMATION);
         let _ = window.hide();
     });
-}
-
-/// Hides the window right away but still leaves the page in its faded-out state, so
-/// the next show animates. Used when Windows has already minimized the window and
-/// its own animation is the one the user sees.
-pub fn hide_now(window: &tauri::Window) {
-    let _ = window.emit(EVENT_HIDE, ());
-    let _ = window.hide();
 }
 
 /// Restores the hidden (and possibly still "minimized") window and focuses it.

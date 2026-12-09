@@ -1,9 +1,11 @@
 //! System-tray icon: the window's second home.
 //!
-//! Closing or minimizing the window only hides it - the process keeps running
-//! (and so does the audio pipeline). The tray menu is the only place that
-//! really quits the application, and its two window entries are the two halves of
-//! the product: `DSP` (this window) and `Soundboard` (the panel process).
+//! Closing the window only hides it - the process keeps running (and so does the
+//! audio pipeline). Minimizing is ordinary Windows behaviour instead: the window
+//! waits in the taskbar and comes back from there or from Alt+Tab. The tray menu is
+//! the only place that really quits the application, and its two window entries are
+//! the two halves of the product: `DSP` (this window) and `Soundboard` (the panel
+//! process).
 //!
 //! The transport deliberately has no tray entries: Start/Stop belong to the window,
 //! where the device pickers and the level meters that explain what they do are in

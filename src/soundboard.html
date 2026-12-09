@@ -137,8 +137,9 @@
 
           <p class="field-hint" data-i18n-html="panel.libraryHint">
             <b>Browse…</b> adds the files you pick and remembers them; <b>Add folder</b>
-            takes every sound in the folder. Click a tile to play it into the cable - it
-            is decoded on first use - and <b>×</b> removes it from the list.
+            takes every sound in the folder. You can also <b>drop files or a whole folder
+            onto this window</b>. Click a tile to play it into the cable - it is decoded on
+            first use - and <b>×</b> removes it from the list.
           </p>
         </section>
       </div>
@@ -160,6 +161,19 @@
               Monitor · hear the sounds yourself
             </span>
             <select id="monitor-device"></select>
+            <!-- Same warning as the DSP window: a monitor on the default playback
+                 device is exactly what a Discord screen share records. Shown by
+                 `syncMonitorDefaultWarning` in `soundboard.js`. -->
+            <span
+              class="field-hint warn"
+              id="monitor-default-hint"
+              hidden
+              data-i18n="monitor.defaultDeviceHint"
+            >
+              This is your default playback device - a Discord screen share records it, so
+              the others would hear this too. Pick another device, or keep the monitor off
+              while sharing.
+            </span>
           </label>
 
           <label class="field">
@@ -263,6 +277,32 @@
             <input id="mic-gain" class="slider" type="range" min="0" max="200" step="1" value="100" />
           </label>
 
+          <!-- The trim next to the fader: the level is what the panel mixes at, this
+               is the boost a quiet microphone needs. Same algorithm - and the same
+               file (`audio/gain.rs`) - as the DSP chain's Gain effect, so the two
+               windows can be set to the same number. -->
+          <label class="field">
+            <span class="field-head">
+              <span class="field-label" data-i18n="mic.boost">Mic gain · dB</span>
+              <span class="value" id="mic-boost-value">0.0 dB</span>
+            </span>
+            <input
+              id="mic-boost"
+              class="slider"
+              type="range"
+              min="-24"
+              max="24"
+              step="0.5"
+              value="0"
+              data-unit="dB"
+            />
+            <span class="field-hint" data-i18n="mic.boostHint">
+              Boosts the voice itself, up to +24 dB, for a microphone that is simply too
+              quiet. The level above is the mix fader; this is the trim, and it ramps
+              like the DSP Gain effect so it cannot click.
+            </span>
+          </label>
+
           <p class="field-hint" id="mic-hint" data-i18n="mic.hint">
             Use either this or the DSP window for the microphone, not both - two voices in
             the cable arrive out of sync. While passthrough is on, stop the DSP pipeline
@@ -305,6 +345,16 @@
         </section>
       </aside>
     </main>
+
+    <!-- The frame a file drag paints over the page (see `paintDrag` in
+         `soundboard.js`): a dashed outline plus one line saying what the drop does.
+         `pointer-events: none` in the stylesheet keeps it out of the way of the OS
+         drop target, so it is a label and never a surface. -->
+    <div class="drop-zone" aria-hidden="true">
+      <span class="drop-zone-label" data-i18n="panel.dropHere">
+        Drop files or a folder here to add them
+      </span>
+    </div>
 
     <!-- Hotkey popup: opened from the gear on a tile. The capture box takes the
          next key press and hands the combination to the backend, which is the one
