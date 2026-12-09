@@ -108,7 +108,7 @@ windows = { version = "0.101", features = [
 rfd = "0.15"
 
 # --- Process stats (CPU/RAM) ---
-sysinfo = "0.39"
+sysinfo = "0.40"
 
 
 # --- Development builds ---
