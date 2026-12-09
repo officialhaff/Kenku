@@ -85,7 +85,7 @@ jobs:
       # `tauri build` runs cargo *without* `--locked`, so a stale lock file would be
       # silently rewritten during a release. Fail here instead.
       - name: Check the lock file
-        run: cargo metadata --locked --format-version 1 > $null
+        run: cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > $null
 
       # Compiles the library and all three executables with the CLI's own cargo
       # environment (`tauri/custom-protocol`, `TAURI_CONFIG`), stages exactly those
