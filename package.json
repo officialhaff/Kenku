@@ -21,7 +21,7 @@
     "notices": "node scripts/third-party-notices.mjs",
     "notices:check": "node scripts/third-party-notices.mjs --check",
     "version:set": "node scripts/set-version.mjs",
-    "build": "npm run build:host:release && npm run stage:host && tauri build",
+    "build": "node scripts/build-release.mjs",
     "portable": "node scripts/make-portable.mjs",
     "bundle:fast": "cargo build --manifest-path src-tauri/Cargo.toml --profile fast --bins"
   },

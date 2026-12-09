@@ -6,9 +6,17 @@
 //   * `kenku-portable/`              - what the portable zip is made of.
 //
 // `scripts/stage-host.mjs` and `scripts/make-portable.mjs` copy from `target/` at
-// different moments, so a local run can produce an installer and a portable zip
-// with *different* helpers (`SECURITY-AUDIT.md`, S-18). In CI this script makes
-// that a hard failure instead of a silent difference.
+// different moments, so a hand-run build can produce an installer and a portable
+// zip with *different* helpers (`SECURITY-AUDIT.md`, S-18). In CI this script
+// makes that a hard failure instead of a silent difference.
+//
+// This is not theoretical: the release pipeline used to build the helpers with a
+// plain `cargo build --release` and then run `tauri build`, which compiles with
+// `tauri/custom-protocol` and `TAURI_CONFIG` - cargo recompiled all three
+// executables, so `target/` no longer matched what had already been staged and
+// copied. `npm run build` now compiles through the CLI, stages, and bundles with
+// `tauri bundle` (no cargo), see `scripts/build-release.mjs`. If only `target`
+// shows up in a mismatch, that order has been broken again.
 //
 //   node scripts/check-artifacts.mjs [profile]     # release | fast | debug
 
@@ -75,8 +83,13 @@ for (const name of NAMES) {
 if (mismatches > 0) {
   console.error(
     `[artifacts] ${mismatches} of ${compared} binaries differ - a release built now would ` +
-      "ship different helpers in the installer and in the portable zip. Rebuild them all " +
-      "(npm run build:host:release, npm run stage:host, npm run portable) and try again.",
+      "ship different helpers in the installer and in the portable zip.\n" +
+      "[artifacts] Fix: `npm run build` (the Tauri CLI compiles, those bytes are staged, then " +
+      "`tauri bundle` packages the installer) and then `npm run portable`. Two hand-made orders " +
+      "create this: a plain `cargo build --release` before `tauri build` (different features, " +
+      "`tauri/custom-protocol`) and using `tauri build` as the bundling step (it runs cargo again " +
+      "and linking is not reproducible), so the staged helpers and `target/release` are different " +
+      "links of the same code.",
   );
   process.exit(1);
 }

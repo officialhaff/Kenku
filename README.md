@@ -397,6 +397,7 @@ which is enough because a key is always a plain string.
 | `src/locales/en.js`, `src/locales/ru.js` | one file per language: every key, the plural forms, nothing else |
 | `scripts/check-i18n.mjs` | `npm run i18n:check`: key parity, placeholders, leftovers, markup that names a key |
 | `scripts/third-party-notices.mjs` | `npm run notices`: rebuilds `THIRD-PARTY-LICENSES.md` from the Windows dependency graph; `npm run notices:check` fails when the committed file is stale |
+| `scripts/build-release.mjs` | `npm run build`: the Tauri CLI compiles all three executables, their bytes are staged as `bundle.externalBin`, then `tauri bundle` packages the installer - see [Building a distributable](#building-a-distributable) for why that order is the only one that keeps the installer and the portable zip identical |
 | `deny.toml` | the license policy `cargo-deny` enforces (`licenses`, `bans`, `sources`) |
 | `THIRD-PARTY-LICENSES.md` | the notices that ship next to the executables (generated - do not edit by hand) |
 | `scripts/audio-endpoints.ps1` | prints every WASAPI endpoint Windows knows - enabled, disabled, unplugged - with its channel layout |
@@ -557,8 +558,22 @@ Notes:
 
 ```bash
 npm install     # once: pulls the Tauri CLI
-npm run build   # release host -> staged as an external binary -> tauri build
+npm run build   # CLI compile pass -> helpers staged -> bundler
 ```
+
+`npm run build` is `scripts/build-release.mjs`, and the order inside it is the
+whole point of that script: `tauri build` is not only a bundler, it also compiles
+- with `tauri/custom-protocol` and `TAURI_CONFIG` set, which is a different cargo
+environment from a plain `cargo build --release`. Anything staged out of a plain
+cargo build is therefore a *different build* than what the bundler wraps, and the
+portable zip (copied from `target/release`) would not match the installer. The
+script runs `tauri build --no-bundle` first, stages exactly those bytes as
+`bundle.externalBin`, and then runs `tauri bundle` - the CLI's "the app is already
+built" command, which starts no cargo at all. (`tauri build` would run cargo again
+after the staging, and linking is not reproducible here: the PE timestamp is a real
+clock value, so the second link is never byte-identical.) `npm run artifacts:check`
+(`scripts/check-artifacts.mjs`) then asserts on the real files that the three
+copies are identical, and the release workflow fails without it.
 
 | Artifact | What it is |
 | --- | --- |
@@ -569,9 +584,9 @@ npm run build   # release host -> staged as an external binary -> tauri build
 
 `bundle.targets` is `nsis`, so `npm run build` ends with one file:
 `Kenku_<version>_x64-setup.exe`. A `.msi` (WiX) is still one flag away -
-`npm run tauri -- build --bundles msi` - it is just not the default: it needs the
-WiX toolset and every install elevates, while the NSIS bundle is the "double
-click, next, next, finish" one.
+`npm run tauri -- bundle --bundles msi` after that build - it is just not the
+default: it needs the WiX toolset and every install elevates, while the NSIS
+bundle is the "double click, next, next, finish" one.
 
 The installer keeps the three executables in **one permanent folder** -
 `%ProgramFiles%\Kenku` (`bundle > windows > nsis > installMode: "perMachine"`,
@@ -680,20 +695,20 @@ The workflow:
    `src-tauri/Cargo.lock` and `src-tauri/tauri.conf.json`, so the exe's Windows
    file version and the release always match even if the manifests were not
    bumped,
-3. builds `kenku-vst-host`, `kenku-soundboard` and `kenku` in release (`--locked`)
-   and stages the helpers for `bundle.externalBin`,
+3. compiles `kenku-vst-host`, `kenku-soundboard` and `kenku` through the Tauri CLI
+   (`npm run build` → `scripts/build-release.mjs`), stages exactly those bytes for
+   `bundle.externalBin` and packages the installer with `tauri bundle` - no cargo
+   in the bundling step, so the installer wraps the staged files,
 4. runs `npm run portable` (`scripts/make-portable.mjs`) to assemble
    `kenku-portable/` with the three executables and both license texts and to zip
    it as `kenku-portable-<version>-win64.zip`,
-5. runs the bundler (`npm run tauri build`), which turns the same release
-   binaries into `kenku_<version>_x64-setup.exe` - no second compile, only the
-   NSIS download on the first run,
-6. runs `npm run artifacts:check`, which fails if the installer and the portable
-   zip would be built from *different* helper binaries (they are copied out of
-   `target/release` at different moments - `SECURITY-AUDIT.md`, S-18),
-7. writes `SHA256SUMS.txt` for the zip and the installer (the only integrity
+5. runs `npm run artifacts:check`, which fails if the installer and the portable
+   zip would be built from *different* helper binaries - one is staged for the
+   bundler, the other is copied out of `target/release`, and only the pipeline
+   above keeps them byte-identical (`SECURITY-AUDIT.md`, S-18),
+6. writes `SHA256SUMS.txt` for the zip and the installer (the only integrity
    check until the binaries are Authenticode-signed, S-3),
-8. uploads the zip, the installer and the checksums as workflow artifacts and
+7. uploads the zip, the installer and the checksums as workflow artifacts and
    attaches all three to the release, with generated release notes.
 
 Building and publishing are separate jobs: only the publish job gets

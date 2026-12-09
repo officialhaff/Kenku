@@ -82,37 +82,28 @@ jobs:
       - name: Stamp the version into the manifests
         run: node scripts/set-version.mjs ${{ steps.version.outputs.version }}
 
-      # `tauri-build` validates `bundle.externalBin` while compiling this very
-      # package - and the helper is a binary of that same package, so on a clean
-      # checkout the file has to exist *before* the first `cargo build`. An empty
-      # placeholder satisfies the check and is replaced by the real binary below.
-      - name: Placeholder for bundle.externalBin
-        run: node scripts/stage-host.mjs release --touch
+      # `tauri build` runs cargo *without* `--locked`, so a stale lock file would be
+      # silently rewritten during a release. Fail here instead.
+      - name: Check the lock file
+        run: cargo metadata --locked --format-version 1 > $null
 
-      # `cargo build` builds only the default binary, so the helpers have to be
-      # built explicitly: the VST host and the sound panel are separate programs.
-      - name: Build the helper binaries
-        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin kenku-vst-host --bin kenku-soundboard
-
-      - name: Stage the helper binaries
-        run: node scripts/stage-host.mjs release
-
-      - name: Build Kenku
-        run: cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin kenku
+      # Compiles the library and all three executables with the CLI's own cargo
+      # environment (`tauri/custom-protocol`, `TAURI_CONFIG`), stages exactly those
+      # bytes as `bundle.externalBin`, and only then lets the bundler wrap them -
+      # see `scripts/build-release.mjs` for why that order is the only one that
+      # keeps the installer and the portable zip byte-identical (S-18). It also
+      # writes the empty `bundle.externalBin` placeholders that `tauri-build`
+      # wants while compiling a clean checkout.
+      - name: Build Kenku and the installer
+        run: npm run build
 
       # `kenku-portable/` (the three executables + both license texts + the
       # notices) and its zip. `npm run portable` is `scripts/make-portable.mjs`,
       # the same script a developer runs locally, so the published zip and a
-      # local folder can never list different files.
+      # local folder can never list different files. It copies `target/release`,
+      # i.e. the executables the installer above was built from.
       - name: Assemble kenku-portable
         run: npm run portable
-
-      # The installer (`bundle.targets` is `nsis` in `tauri.conf.json`): one `.exe`
-      # that a user double-clicks. Cargo has nothing left to compile here (the
-      # release build above is reused), so this is the bundling step plus a
-      # one-time download of NSIS and its plugins.
-      - name: Build the installer
-        run: npm run tauri build
 
       # The uninstaller deletes user data behind a check box, so a broken hook
       # would only be noticed by the people who ticked it. `makensis` is cached by
@@ -121,9 +112,11 @@ jobs:
       - name: Check the uninstaller hook
         run: npm run nsis:check
 
-      # The installer and the portable zip must contain the *same* helpers: both
-      # are copied out of `target/release`, but at different moments
-      # (SECURITY-AUDIT.md, S-18).
+      # The installer and the portable zip must contain the *same* helpers: the
+      # bundler took them from `src-tauri/binaries/`, the zip from
+      # `target/release`, and they were written by the same cargo pass
+      # (`scripts/build-release.mjs`). This asserts that on the real files instead
+      # of trusting the order (SECURITY-AUDIT.md, S-18).
       - name: Check that every copy of a helper is the same build
         run: npm run artifacts:check
 
